@@ -3,6 +3,9 @@ import Foundation
 @main
 struct PowerTests {
     @MainActor static func main() {
+        precondition(ReleaseEndpoints.latestAPI.absoluteString == "https://api.github.com/repos/syluccy/muxora/releases/latest")
+        precondition(ReleaseEndpoints.latestRelease.absoluteString == "https://github.com/syluccy/muxora/releases/latest")
+
         var acquired = 0, released = 0, requests = 0, notifications = 0
         var delays: [Int] = []
         let power = QueuePower(acquire: {

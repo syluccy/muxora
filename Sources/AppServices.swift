@@ -43,6 +43,12 @@ final class QueuePower {
     }
 }
 
+enum ReleaseEndpoints {
+    private static let repository = "syluccy/muxora"
+    static let latestAPI = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
+    static let latestRelease = URL(string: "https://github.com/\(repository)/releases/latest")!
+}
+
 enum AppServices {
     static func checkTools() -> [String: Bool] {
         var result: [String: Bool] = [:]
@@ -214,7 +220,7 @@ extension AppModel {
         updateURL = nil
         Task {
             do {
-                let url = URL(string: "https://api.github.com/repos/syluccy/encoder/releases/latest")!
+                let url = ReleaseEndpoints.latestAPI
                 let (data, response) = try await URLSession.shared.data(from: url)
                 let status = (response as? HTTPURLResponse)?.statusCode
                 if status == 404 { updateStatus = "No public release available"; return }
@@ -228,7 +234,7 @@ extension AppModel {
                 }
                 if version.compare(current, options: .numeric) == .orderedDescending {
                     updateStatus = "Muxora \(version) is available"
-                    updateURL = URL(string: "https://github.com/syluccy/encoder/releases/latest")
+                    updateURL = ReleaseEndpoints.latestRelease
                 } else { updateStatus = "Up to date" }
             } catch { updateStatus = "Check failed: \(error.localizedDescription)" }
         }

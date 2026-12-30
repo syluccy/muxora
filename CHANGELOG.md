@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-30
+
+- Fixed update checks and release links to use the syluccy/muxora GitHub repository.
+
 ## 0.2.0 - 2026-12-30
 
 - Enabled live idle sleep prevention, notifications and end-of-queue sleep settings while running or paused.
