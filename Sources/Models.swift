@@ -64,6 +64,10 @@ struct Settings: Codable, Equatable {
     var notify = true
     var testSeconds = 60
     var testStart = 0
+    var reportsEnabled: Bool?
+    var qualityEnabled: Bool?
+    var appleKbps: Int?
+    var autoExportFormat: String?
 }
 
 struct Rule: Identifiable, Codable, Equatable {
@@ -105,6 +109,14 @@ struct Media: Codable, Identifiable {
     var hdr = ""
     var chapters = 0
     var fingerprint: String? = nil
+    var sizeBytes: Int64?
+    var bitRate: Int?
+    var videoBitRate: Int?
+    var width: Int?
+    var height: Int?
+    var fps: Double?
+    var bitDepth: Int?
+    var pixelFormat: String?
 }
 
 struct Plan: Codable {
@@ -127,6 +139,7 @@ struct Job: Codable, Identifiable {
     var root: URL
     var probeError: String?
     var finished: Date?
+    var probeReported: Bool?
 }
 
 struct Session: Codable {
@@ -138,6 +151,7 @@ struct Session: Codable {
     var history: [Job] = []
     var profiles: [String: Settings] = [:]
     var autoUpdate = false
+    var reportFolder: URL?
 }
 
 extension Settings {
@@ -152,6 +166,8 @@ extension Settings {
         try require(["Original", "720p", "1080p", "2160p"].contains(resolution))
         try require(fps == "Original" || (1...240).contains(Double(fps) ?? 0))
         try require(Settings.loadLevels.contains(hardwarePreference))
+        if let appleKbps { try require((50...100000).contains(appleKbps)) }
+        if let autoExportFormat { try require(["HTML", "CSV", "JSON", "PDF"].contains(autoExportFormat)) }
         try require((0...51).contains(crf) && (1...256).contains(threads) && (1...500).contains(videoMbps))
         try require(codecs.contains(audio) && ["Stereo", "Original"].contains(channels))
         try require((1...1536).contains(bitrate) && (0...10).contains(compression))
@@ -171,6 +187,41 @@ extension Settings {
         safe.sleepAfter = false
         safe.displaySleep = false
         safe.backup = true
+        safe.autoExportFormat = nil
         return safe
     }
+}
+
+struct RunMetrics: Codable {
+    var encoder: String?
+    var speed: Double?
+    var output: Media?
+    var peakFPS: Double?
+    var averageFPS: Double?
+    var vmaf: Double?
+    var ssim: Double?
+    var psnr: Double?
+    var psnrInfinite: Bool?
+    var warnings: [String] = []
+}
+
+struct ReportItem: Codable, Identifiable {
+    var id = UUID()
+    var job: Job
+    var metrics = RunMetrics()
+    var elapsed: Double = 0
+    var paused: Double = 0
+    var encoder = "Copy"
+    var test: Bool?
+}
+
+struct EncodingReport: Codable, Identifiable {
+    var id = UUID()
+    var started: Date
+    var finished: Date
+    var settings: Settings
+    var test: Bool
+    var items: [ReportItem]
+    var cancelled = false
+    var paused: Double = 0
 }

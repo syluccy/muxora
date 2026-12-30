@@ -5,8 +5,10 @@ base="$PWD/.build/tests"
 mkdir -p "$base"
 work=$(mktemp -d "$base/run.XXXXXX")
 export TMPDIR="$work"
-swiftc -swift-version 5 -target arm64-apple-macosx15 -module-cache-path "$base/cache" Sources/{Models,Engine,AppModel,AppServices}.swift Tests/Power.swift -o "$work/power-tests"
+swiftc -swift-version 5 -target arm64-apple-macosx15 -module-cache-path "$base/cache" Sources/{Models,Engine,AppModel,AppServices,Reports,ReportExport}.swift Tests/Power.swift -o "$work/power-tests"
 "$work/power-tests"
+swiftc -swift-version 5 -target arm64-apple-macosx15 -module-cache-path "$base/cache" Sources/{Models,Reports,ReportExport}.swift Tests/ReportTests.swift -o "$work/report-tests"
+"$work/report-tests" "$work"
 bin="$work/engine-tests"
 helpers="/opt/homebrew/bin"
 if [[ -d dist/Muxora.app/Contents/Helpers ]]; then

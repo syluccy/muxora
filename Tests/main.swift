@@ -19,9 +19,18 @@ func execute(_ media: Media, _ settings: Settings, test: Bool = false) throws ->
 do {
     let original = try Data(contentsOf: input)
     let media = try engine.probe(input)
+    check(media.sizeBytes == Int64(original.count) && (media.bitRate ?? 0) > 0, "source size and bitrate")
+    check(media.width == 128 && media.height == 96 && media.fps == 12, "source dimensions and fps")
+    check(media.pixelFormat == "yuv420p" && media.bitDepth == 8, "source pixel format")
     check(media.tracks.count == 4 && media.chapters == 1, "input streams")
     var settings = Settings()
     func plan() -> Plan { engine.plan(media, settings: settings, source: root, destination: nil, test: false) }
+    settings.video = "Apple HEVC"
+    check(plan().warnings.contains { $0.contains("exceeds") }, "target above source bitrate")
+    check(plan().details.contains { $0.contains("Estimated Apple HEVC") }, "video size estimate")
+    settings.appleKbps = 650
+    check(videoOptions("hevc_videotoolbox", index: 0, settings: settings) == ["-b:0", "650k"], "low bitrate")
+    settings = Settings()
     settings.rules = [Rule(action: "Remove")]
     check(plan().blocked, "ambiguous removal")
     settings.rules = [Rule(language: "fra", action: "Remove")]
@@ -31,7 +40,17 @@ do {
     check(plan().blocked, "unsafe subfolder")
     settings = Settings()
     settings.preset = "ultrafast"
+    check(settings.qualityEnabled != true, "quality disabled by default")
+    settings.qualityEnabled = true
     let encoded = try execute(media, settings)
+    check(engine.metrics.output?.url == encoded.url && engine.metrics.output?.sizeBytes == encoded.sizeBytes, "validated snapshot")
+    check((engine.metrics.averageFPS ?? 0) > 0 && (engine.metrics.speed ?? 0) > 0, "active encoding rates")
+    if Bundle.main.bundleURL.pathExtension != "app" && engine.metrics.warnings.contains(where: { $0.contains("Quality unavailable") }) {
+        print("SKIP: local FFmpeg quality filters unavailable")
+    } else {
+        check((engine.metrics.vmaf ?? 0) > 0 && (engine.metrics.ssim ?? 0) > 0 && (engine.metrics.psnr ?? 0) > 0,
+              "quality scores \(engine.metrics.warnings)")
+    }
     check(encoded.url.lastPathComponent == "Test x265.mkv", "automatic naming")
     check(encoded.tracks[0].codec == "hevc" && encoded.tracks[1].title == "Opus 2.0", "default codecs and title")
     check(encoded.tracks.last?.forced == true && encoded.chapters == 1, "flags and chapters")
@@ -46,6 +65,8 @@ do {
                       Rule(language: "hun", action: "Remove"),
                       Rule(kind: "Subtitle", title: "English")]
     let remux = try execute(media, settings)
+    check(engine.metrics.vmaf == nil && engine.metrics.warnings.contains { $0.contains("Quality skipped") }, "skip copy")
+    settings.qualityEnabled = false
     check(remux.tracks.map(\.codec) == ["h264","aac","opus","subrip"], "remux mapping")
     check(remux.tracks.map(\.title).suffix(3) == ["Main","eng Opus 2.0","English"], "titles")
     let attachment = try engine.probe(root.appendingPathComponent("attachment.mkv"))
@@ -77,7 +98,10 @@ do {
     settings = Settings()
     settings.testSeconds = 1
     settings.testStart = 1
+    settings.qualityEnabled = true
+    settings.reportsEnabled = false
     let clip = try execute(media, settings, test: true)
+    check(!engine.metrics.warnings.contains { $0.contains("Quality") }, "no quality pass when reports disabled")
     check((0.8...1.3).contains(clip.duration), "test interval")
     check(try Data(contentsOf: input) == original, "source unchanged")
     settings.mode = "Quick Edit"
@@ -110,6 +134,20 @@ for value in [Double.nan, .infinity, .greatestFiniteMagnitude, -1] {
 var config = Settings()
 config.testStart = 10
 var parser = EncodingProgress(duration: 20, settings: config, test: true)
+for line in ["fps=0", "fps= 32.5", "fps=nan", "fps=15", "fps=inf", "frame= 20"] { _ = parser.consume(line) }
+check(parser.peakFPS == 32.5 && parser.frames == 20, "peak reported FPS and frames")
+var alignment = FrameAlignment()
+for line in ["0 0 0", "1 0 0", "0 1 40000", "1 1 41000"] { alignment.consume(line) }
+check(alignment.aligned, "allow container rounding")
+alignment.consume("0 2 80000")
+check(!alignment.aligned, "reject missing frames")
+alignment.consume("1 2 90000")
+check(!alignment.aligned, "reject timestamp drift")
+var source = Media(url: input, duration: 10, hdr: "HLG", sizeBytes: 100)
+var result = Media(url: input, duration: 12, sizeBytes: 101)
+var metrics = RunMetrics()
+metrics.checkOutput(source, result, settings: config, test: false)
+check(metrics.warnings.count == 3, "growth, duration and HDR warnings")
 check(parser.consume("out_time_us=2000000") == nil, "wait for progress block")
 _ = parser.consume("speed= 2x")
 let first = parser.consume("progress=continue")

@@ -9,6 +9,20 @@ final class AppModel: ObservableObject {
     @Published var destination: URL? { didSet { changed() } }
     @Published var jobs: [Job] = []
     @Published var history: [Job] = []
+    @Published private(set) var reports: [EncodingReport] = [] {
+        didSet {
+            (lifetime, monthly) = ReportTotals.history(reports)
+            encoderTotals = ReportTotals.byEncoder(reports)
+        }
+    }
+    @Published var reportFolder: URL? { didSet { persist() } }
+    private(set) var lifetime = ReportTotals()
+    private(set) var monthly: [String: ReportTotals] = [:]
+    private(set) var encoderTotals: [String: ReportTotals] = [:]
+    private let reportStore = ReportStore(directory: URL.applicationSupportDirectory.appending(path: "Muxora/Reports"))
+    var reportsDirectory: URL { reportStore.directory }
+    var defaultExportFolder: URL { reportsDirectory.appendingPathComponent("Exports", isDirectory: true) }
+    private var pauseClock = PauseClock()
     @Published var selected: URL?
     @Published var running = false
     @Published var scanning = false
@@ -49,11 +63,13 @@ final class AppModel: ObservableObject {
                 }
                 selected = jobs.first?.id
                 history = saved.history
+                reportFolder = saved.reportFolder
                 profiles = saved.profiles
                 autoUpdate = saved.autoUpdate
             } catch { message = "Cannot restore queue: \(error.localizedDescription)" }
         }
         profiles["Original x265 • Opus"] = Settings(hevc: "Skip file")
+        loadReports()
         restoring = false
         preview()
         if autoUpdate { checkUpdates() }
@@ -64,7 +80,7 @@ final class AppModel: ObservableObject {
         guard !restoring else { return }
         do {
             let state = Session(settings: settings, source: source, destination: destination, inputs: inputs,
-                                jobs: jobs, history: history, profiles: profiles, autoUpdate: autoUpdate)
+                                jobs: jobs, history: history, profiles: profiles, autoUpdate: autoUpdate, reportFolder: reportFolder)
             try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(state).write(to: store, options: .atomic)
         } catch { message = "Cannot save queue: \(error.localizedDescription)" }
@@ -95,6 +111,47 @@ final class AppModel: ObservableObject {
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
             preview()
             persist()
+        }
+    }
+
+    private func loadReports() {
+        do {
+            let result = try reportStore.load()
+            reports = result.reports
+            if result.unreadable > 0 { message = "Unreadable reports: \(result.unreadable)" }
+        } catch { message = "Cannot load reports: \(error.localizedDescription)" }
+    }
+
+    func pickReportFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK { reportFolder = panel.url?.resolvingSymlinksInPath() }
+    }
+
+    private func saveReport(_ report: EncodingReport, folder: URL?, probeFailures: [Int]) -> Bool {
+        do {
+            try reportStore.save(report)
+        } catch {
+            message += " • Report save failed: \(error.localizedDescription) • Sleep disabled"
+            return false
+        }
+        for i in probeFailures { jobs[i].probeReported = true }
+        reports.insert(report, at: 0)
+        do {
+            if let format = report.settings.autoExportFormat {
+                if folder == nil {
+                    try FileManager.default.createDirectory(at: defaultExportFolder, withIntermediateDirectories: true)
+                }
+                try reportStore.export(report, format: format, to: folder ?? defaultExportFolder) { report, format, file in
+                    try ReportExport.write(report, format: format, to: file)
+                }
+            }
+            return true
+        } catch {
+            message += " • Report saved, export failed: \(error.localizedDescription) • Sleep disabled"
+            return false
         }
     }
 
@@ -245,13 +302,23 @@ final class AppModel: ObservableObject {
 
     func clearHistory() { history = []; persist() }
 
-    func start(test: Bool = false) {
+    func start(test: Bool = false, reportOnly: Bool = false) {
         guard !running, !scanning else { return }
         cancelSleep()
         preview()
         let indices = jobs.indices.filter { test ? jobs[$0].id == selected : jobs[$0].status == "Pending" }
-        guard !indices.isEmpty else { message = test ? "Select a file" : "No pending files"; return }
-        if settings.mode == "Quick Edit" {
+        let reporting = settings.reportsEnabled ?? true
+        let probeFailures = !test && reporting ? jobs.indices.filter {
+            jobs[$0].probeError != nil && jobs[$0].probeReported != true
+        } : []
+        guard !indices.isEmpty || !probeFailures.isEmpty else { message = test ? "Select a file" : "No pending files"; return }
+        if reportOnly {
+            guard !test && reporting else { return }
+            guard indices.allSatisfy({ jobs[$0].plan.blocked || jobs[$0].plan.skip }) else {
+                message = "Queue changed. Review again before starting."
+                return
+            }
+        } else if settings.mode == "Quick Edit" {
             guard !test else { message = "Quick Edit does not support samples"; return }
             let alert = NSAlert()
             alert.messageText = "Edit original MKV files in place?"
@@ -260,6 +327,9 @@ final class AppModel: ObservableObject {
             alert.addButton(withTitle: "Edit Originals")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
+        pauseClock = PauseClock()
+        let batchStart = Date()
+        let exportFolder = reportFolder
         running = true
         paused = false
         stopping = false
@@ -267,19 +337,26 @@ final class AppModel: ObservableObject {
         let target = destination
         power.update(config)
         Task {
-            var completed = 0, failed = 0, skipped = 0
+            var completed = 0, failed = probeFailures.count, skipped = 0
+            var items = probeFailures.map { ReportItem(job: jobs[$0]) }
             var displayRequested = false
             for (offset, i) in indices.enumerated() {
                 while paused && !stopping { try? await Task.sleep(for: .milliseconds(150)) }
                 if stopping { break }
                 let started = Date()
+                let pausedBefore = pauseClock.total(at: started)
                 let initial = jobs[i]
-                let media = initial.media
-                let before = try? media.url.resourceValues(forKeys: [.fileSizeKey]).fileSize
                 let root = initial.root
                 let worker = Engine()
                 engine = worker
-                let plan = worker.plan(media, settings: config, source: root, destination: target, test: test)
+                if reporting && !reportOnly && initial.media.sizeBytes == nil,
+                   let refreshed = try? await Task.detached(operation: { try worker.probe(initial.id) }).value,
+                   refreshed.fingerprint == initial.media.fingerprint {
+                    jobs[i].media = refreshed
+                }
+                let media = jobs[i].media
+                let before = try? media.url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                let plan = reportOnly ? initial.plan : worker.plan(media, settings: config, source: root, destination: target, test: test)
                 jobs[i].plan = plan
                 jobs[i].status = "Running"
                 jobs[i].progress = 0
@@ -288,7 +365,11 @@ final class AppModel: ObservableObject {
                 persist()
                 message = "\(offset + 1)/\(indices.count) • \(media.url.lastPathComponent)"
                 let space = plan.output.flatMap { AppServices.spaceWarning(media, $0, config, test) }
-                if plan.skip && !plan.blocked {
+                if stopping {
+                    jobs[i].status = "Cancelled"
+                    jobs[i].detail = "Cancelled"
+                    failed += 1
+                } else if plan.skip && !plan.blocked {
                     jobs[i].status = "Skipped"
                     jobs[i].detail = plan.summary
                     skipped += 1
@@ -329,7 +410,17 @@ final class AppModel: ObservableObject {
                     }
                 }
                 engine = nil
-                jobs[i].finished = Date()
+                let finished = Date()
+                jobs[i].finished = finished
+                if reporting {
+                    var snapshot = jobs[i]
+                    if let before { snapshot.media.sizeBytes = Int64(before) }
+                    let metrics = worker.metrics
+                    items.append(ReportItem(job: snapshot, metrics: metrics,
+                                            elapsed: max(0, finished.timeIntervalSince(started)),
+                                            paused: pauseClock.total(at: finished) - pausedBefore,
+                                            encoder: metrics.encoderName, test: test))
+                }
                 jobs[i].detail += String(format: " • %.1fs", -started.timeIntervalSinceNow)
                 history.insert(jobs[i], at: 0)
                 history = Array(history.prefix(500))
@@ -345,7 +436,15 @@ final class AppModel: ObservableObject {
             running = false
             paused = false
             message = stopping ? "Cancelled" : "\(completed) completed • \(failed) failed • \(skipped) skipped"
-            let safeToSleep = !test && !scanIncomplete && completed > 0 && failed == 0 &&
+            var saved = true
+            if reporting {
+                let finished = Date()
+                let report = EncodingReport(started: batchStart, finished: finished, settings: config,
+                                            test: test, items: items, cancelled: stopping,
+                                            paused: pauseClock.total(at: finished))
+                saved = saveReport(report, folder: exportFolder, probeFailures: probeFailures)
+            }
+            let safeToSleep = saved && !test && !scanIncomplete && completed > 0 && failed == 0 &&
                 !jobs.contains(where: { ["Failed", "Cancelled"].contains($0.status) })
             power.finish(settings, cancelled: stopping, safeToSleep: safeToSleep,
                          notify: { AppServices.notify(message) }, schedule: scheduleSleep)
@@ -356,12 +455,14 @@ final class AppModel: ObservableObject {
     func pause() {
         guard running, !stopping else { return }
         paused.toggle()
+        pauseClock.setPaused(paused)
         engine?.pause(paused)
     }
 
     func cancel() {
         cancelSleep()
         stopping = true
+        pauseClock.setPaused(false)
         power.stop()
         paused = false
         discovery?.cancel()

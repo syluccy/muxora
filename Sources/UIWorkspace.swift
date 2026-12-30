@@ -84,7 +84,12 @@ struct ContentView: View {
             model.add(urls)
             return true
         } isTargeted: { dropping = $0 }
-        .sheet(item: $sheet) { WorkspaceDialog(model: model, sheet: $0) }
+        .onChange(of: model.reports.first?.id) { _, id in
+            if id != nil { sheet = .reports }
+        }
+        .sheet(item: $sheet) { dialog in
+            WorkspaceDialog(model: model, sheet: dialog) { sheet = .reports }
+        }
         .alert("Cancel the queue?", isPresented: $confirmStop) {
             Button("Continue", role: .cancel) {}
             Button("Cancel queue", role: .destructive) { model.cancel() }
@@ -99,6 +104,8 @@ struct ContentView: View {
                     .background(LinearGradient(colors: [.indigo, .teal], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 10))
                 Text("Muxora").font(.system(size: 22, weight: .bold, design: .rounded))
                 Spacer()
+                Button { sheet = .reports } label: { Image(systemName: "chart.bar.fill") }
+                    .buttonStyle(.borderless).help("Encoding reports and lifetime statistics")
                 Button { sheet = .history } label: { Image(systemName: "clock.arrow.circlepath") }
                     .buttonStyle(.borderless).help("Queue history")
             }.padding(.top, 4)

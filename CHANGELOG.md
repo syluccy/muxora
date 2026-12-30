@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-30
+
+- Added persistent batch reports, file comparisons, monthly and lifetime totals, and encoder performance summaries.
+- Added HTML, PDF, CSV and JSON exports, optional full-video quality measurements and finer Apple HEVC bitrate control.
+- Kept test clips separate from savings and historical totals. Report save errors prevent automatic sleep.
+
 ## 0.2.1 - 2026-12-30
 
 - Fixed update checks and release links to use the syluccy/muxora GitHub repository.

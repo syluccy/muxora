@@ -76,7 +76,10 @@ struct CodecEditor: View {
                         loadPicker("Hardware preference", $settings.hardwarePreference)
                         Text("Light favors energy efficiency, Medium is automatic and High favors speed. Results depend on the hardware. These preferences do not limit CPU usage.")
                             .font(.callout).foregroundStyle(.secondary)
-                        number("Target bitrate (Mb/s)", $settings.videoMbps, 1...100)
+                        number("Target bitrate (kb/s)", Binding(
+                            get: { settings.appleKbps ?? settings.videoMbps * 1000 },
+                            set: { settings.appleKbps = $0 }
+                        ), 50...100000)
                     }
                     choice("Resolution", $settings.resolution, ["Original", "720p", "1080p", "2160p"])
                     choice("Frame rate", $settings.fps, ["Original", "23.976", "24", "25", "29.97", "30", "50", "59.94", "60", "120"])
@@ -160,6 +163,30 @@ struct AutomationEditor: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
+        Panel("Encoding reports", "chart.bar.doc.horizontal") {
+            Toggle("Save and show a report after each queue", isOn: Binding(
+                get: { model.settings.reportsEnabled ?? true },
+                set: { model.settings.reportsEnabled = $0 }
+            ))
+            if model.settings.reportsEnabled ?? true {
+                Toggle("Measure video quality after encoding", isOn: Binding(
+                    get: { model.settings.qualityEnabled ?? false },
+                    set: { model.settings.qualityEnabled = $0 }
+                ))
+                Text("Quality analysis adds processing time. Available metrics depend on the media and installed tools.")
+                    .font(.callout).foregroundStyle(.secondary)
+                choice("Automatically export", Binding(
+                    get: { model.settings.autoExportFormat ?? "Off" },
+                    set: { model.settings.autoExportFormat = $0 == "Off" ? nil : $0 }
+                ), ["Off"] + ReportExport.formats)
+                if model.settings.autoExportFormat != nil {
+                    folder("Export folder", (model.reportFolder ?? model.defaultExportFolder).path, "folder.fill", model.pickReportFolder)
+                    if model.reportFolder != nil { Button("Use default folder") { model.reportFolder = nil } }
+                }
+                Text("Reports include local file paths and metadata. Review before sharing.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }.disabled(model.running)
         Panel("Media tools", "wrench.and.screwdriver") {
             ForEach(model.tools.keys.sorted(), id: \.self) { key in
                 let found = model.tools[key] == true

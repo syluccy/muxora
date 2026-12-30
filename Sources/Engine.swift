@@ -19,6 +19,16 @@ private final class Diagnostics {
 }
 
 final class Engine {
+    private(set) var metrics = RunMetrics()
+    private var pausedAt: TimeInterval?
+    private var pausedSeconds: TimeInterval = 0
+
+    private func activeClock() -> TimeInterval {
+        gate.lock()
+        defer { gate.unlock() }
+        return (pausedAt ?? ProcessInfo.processInfo.systemUptime) - pausedSeconds
+    }
+
     private let gate = NSCondition()
     private var stopped = false
     private var paused = false
@@ -30,6 +40,9 @@ final class Engine {
         defer { gate.unlock() }
         guard !stopped, paused != value else { return }
         paused = value
+        let now = ProcessInfo.processInfo.systemUptime
+        if let start = pausedAt { pausedSeconds += now - start }
+        pausedAt = value ? now : nil
         if let task = process, task.isRunning {
             _ = value ? task.suspend() : task.resume()
         }
@@ -63,7 +76,8 @@ final class Engine {
     }
 
     @discardableResult
-    private func invoke(_ tool: String, _ arguments: [String], line: ((String) -> Void)? = nil) throws -> Data {
+    private func invoke(_ tool: String, _ arguments: [String], captureLog: Bool = false,
+                        line: ((String) -> Void)? = nil) throws -> Data {
         let task = Process()
         let bundle = Bundle.main.bundleURL
         let directory = bundle.pathExtension == "app" ? bundle.appendingPathComponent("Contents/Helpers")
@@ -104,7 +118,7 @@ final class Engine {
             let message = String(decoding: diagnostics.tail.isEmpty ? data.suffix(4096) : diagnostics.tail, as: UTF8.self)
             throw MediaError("\(tool) failed (\(task.terminationStatus)): \(message)")
         }
-        return data
+        return captureLog ? diagnostics.tail : data
     }
 
     func probe(_ url: URL) throws -> Media {
@@ -118,6 +132,8 @@ final class Engine {
         var media = Media(url: url)
         media.chapters = (object["chapters"] as? [Object])?.count ?? 0
         let format = object["format"] as? Object
+        media.sizeBytes = Int64(format?["size"] as? String ?? "")
+        media.bitRate = positiveInt(format?["bit_rate"])
         if let duration = Double(format?["duration"] as? String ?? ""), duration.isFinite && duration > 0 {
             media.duration = duration
         }
@@ -139,6 +155,14 @@ final class Engine {
             }.sorted()
             media.tracks.append(track)
             if kind == "Video" {
+                if media.tracks.first(where: { $0.kind == "Video" })?.id == index {
+                    media.width = stream["width"] as? Int
+                    media.height = stream["height"] as? Int
+                    media.videoBitRate = positiveInt(stream["bit_rate"]) ?? positiveInt(tags["BPS"] ?? tags["BPS-eng"])
+                    media.fps = frameRate(stream["avg_frame_rate"]) ?? frameRate(stream["r_frame_rate"])
+                    media.pixelFormat = stream["pix_fmt"] as? String
+                    media.bitDepth = positiveInt(stream["bits_per_raw_sample"]) ?? pixelDepth(media.pixelFormat)
+                }
                 switch stream["color_transfer"] as? String {
                 case "smpte2084": hdr.insert("HDR (PQ)")
                 case "arib-std-b67": hdr.insert("HLG")
@@ -156,6 +180,27 @@ final class Engine {
         media.fingerprint = identity
         return media
     }
+}
+
+private func positiveInt(_ value: Any?) -> Int? {
+    guard let number = Int(value as? String ?? ""), number > 0 else { return nil }
+    return number
+}
+
+private func frameRate(_ value: Any?) -> Double? {
+    let parts = (value as? String ?? "").split(separator: "/")
+    guard parts.count == 2, let n = Double(parts[0]), let d = Double(parts[1]),
+          n > 0, d > 0, (n / d).isFinite else { return nil }
+    return n / d
+}
+
+private func pixelDepth(_ format: String?) -> Int? {
+    guard let format else { return nil }
+    if let range = format.range(of: #"(09|10|12|14|16)(le|be)$"#, options: .regularExpression) {
+        return Int(format[range].prefix(2))
+    }
+    if format.hasSuffix("p") || ["nv12", "nv21", "rgb24", "bgr24", "gray", "yuyv422"].contains(format) { return 8 }
+    return nil
 }
 
 private struct StreamPlan {
@@ -341,6 +386,21 @@ extension Engine {
             }
         }
         if !media.hdr.isEmpty && encoder != "remux" { job.plan.warnings.append("\(media.hdr) metadata may be lost during video encoding.") }
+        if encoder == "hevc" {
+            let target = (s.appleKbps ?? s.videoMbps * 1000) * 1000
+            let count = job.streams.filter { $0.codec == "hevc_videotoolbox" }.count
+            if let rate = media.bitRate, Double(target) * Double(count) > Double(rate) {
+                job.plan.warnings.append("Apple HEVC target (\(target / 1000 * count) kb/s) exceeds the total source bitrate (\(rate / 1000) kb/s). Output may be larger. Try a test clip.")
+            } else if let rate = media.videoBitRate, target > rate,
+                      job.streams.first(where: { $0.input.kind == "Video" })?.codec == "hevc_videotoolbox" {
+                job.plan.warnings.append("Apple HEVC target (\(target / 1000) kb/s) exceeds the source video bitrate (\(rate / 1000) kb/s). Output may be larger. Try a test clip.")
+            }
+            let seconds = test ? min(Double(s.testSeconds), media.duration - Double(s.testStart)) : media.duration
+            if seconds > 0, let bytes = Int64(exactly: (seconds * Double(target) * Double(count) / 8).rounded()) {
+                let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+                job.plan.details.append("Estimated Apple HEVC video size: \(size) (excluding other streams and container).")
+            }
+        }
         for item in job.streams {
             let t = item.output
             let action = item.duplicate ? "Copy + stereo" : item.codec
@@ -455,7 +515,7 @@ extension Engine {
         return args + ["-f", "matroska", output.path]
     }
 
-    private func validate(_ file: URL, _ job: MediaPlan, _ media: Media, _ s: Settings, _ test: Bool) throws {
+    private func validate(_ file: URL, _ job: MediaPlan, _ media: Media, _ s: Settings, _ test: Bool) throws -> Media {
         let result = try probe(file)
         guard result.duration > 0 || media.duration == 0,
               result.tracks.count == job.streams.count,
@@ -475,13 +535,17 @@ extension Engine {
                 }
             }
         }
+        return result
     }
 
     func run(_ media: Media, settings s: Settings, source: URL, destination: URL?, test: Bool,
              progress: @escaping (Double, String) -> Void) throws -> URL {
+        metrics = RunMetrics()
         try checkpoint()
         _ = try s.validatedProfile()
         let job = prepare(media, s, source, destination, test)
+        let codecs = Set(job.streams.filter { $0.input.kind == "Video" }.map(\.codec))
+        metrics.encoder = codecs.sorted().joined(separator: " + ")
         guard !job.plan.blocked && !job.plan.skip, let output = job.plan.output else {
             throw MediaError(job.plan.warnings.first ?? job.plan.summary)
         }
@@ -503,12 +567,35 @@ extension Engine {
             try invoke("mkvpropedit", [temporary.path] + job.edits)
         } else {
             var parser = EncodingProgress(duration: media.duration, settings: s, test: test)
+            let start = activeClock()
+            defer {
+                let elapsed = activeClock() - start
+                if elapsed > 0 {
+                    if let seconds = parser.processedSeconds, seconds > 0 { metrics.speed = seconds / elapsed }
+                    if let frames = parser.frames, frames > 0 { metrics.averageFPS = Double(frames) / elapsed }
+                }
+                metrics.peakFPS = parser.peakFPS
+            }
             try invoke("ffmpeg", arguments(job, s, media.url, temporary, test)) { line in
                 if let update = parser.consume(line) { progress(update.fraction, update.detail) }
             }
         }
         progress(0.99, "Validating")
-        try validate(temporary, job, media, s, test)
+        var result: Media
+        do { result = try validate(temporary, job, media, s, test) }
+        catch {
+            if !(error is CancellationError) { metrics.warnings.append(error.localizedDescription) }
+            throw error
+        }
+        metrics.checkOutput(media, result, settings: s, test: test)
+        if s.reportsEnabled != false && s.qualityEnabled == true {
+            if test || codecs == ["copy"] || job.streams.first(where: { $0.input.kind == "Video" })?.codec == "copy" {
+                metrics.warnings.append("Quality skipped: requires a full encode of the first video stream.")
+            } else {
+                progress(0.99, "Comparing video quality")
+                try measureQuality(media, result)
+            }
+        }
         try checkpoint()
         try checkSource()
         if s.mode == "Quick Edit" {
@@ -524,6 +611,8 @@ extension Engine {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
         }
+        result.url = output
+        metrics.output = result
         progress(1, "Complete")
         return output
     }
@@ -535,7 +624,7 @@ func videoOptions(_ codec: String, index: Int, settings s: Settings) -> [String]
         return ["-crf:\(index)", String(s.crf), "-preset:\(index)", s.preset,
                 "-threads:\(index)", String(s.threads), "-x265-params:\(index)", "pools=\(s.threads):log-level=error"]
     case "hevc_videotoolbox":
-        var args = ["-b:\(index)", "\(s.videoMbps)M"]
+        var args = ["-b:\(index)", s.appleKbps.map { "\($0)k" } ?? "\(s.videoMbps)M"]
         switch s.appleLoad {
         case "Light": args += ["-power_efficient:\(index)", "1"]
         case "High": args += ["-prio_speed:\(index)", "1"]
@@ -547,6 +636,9 @@ func videoOptions(_ codec: String, index: Int, settings s: Settings) -> [String]
 }
 
 struct EncodingProgress {
+    private(set) var frames: Int?
+    private(set) var peakFPS: Double?
+    private(set) var processedSeconds: Double?
     private let duration: Double
     private var speed = ""
     private var microseconds: Double?
@@ -567,12 +659,18 @@ struct EncodingProgress {
     }
 
     mutating func consume(_ line: String) -> (fraction: Double, detail: String)? {
+        if line.hasPrefix("frame="), let n = Int(line.dropFirst(6).trimmingCharacters(in: .whitespaces)), n > 0 {
+            frames = n
+        }
+        if line.hasPrefix("fps="), let fps = Double(line.dropFirst(4).trimmingCharacters(in: .whitespaces)),
+           fps.isFinite, fps > 0 { peakFPS = max(peakFPS ?? 0, fps) }
         if line.hasPrefix("speed=") { speed = line.dropFirst(6).trimmingCharacters(in: .whitespaces) }
         if line.hasPrefix("out_time_us=") { microseconds = Double(line.dropFirst(12)) }
         guard line == "progress=continue" || line == "progress=end" else { return nil }
         defer { speed = ""; microseconds = nil }
         guard let us = microseconds, us.isFinite else { return nil }
         let seconds = max(0, us / 1_000_000)
+        processedSeconds = seconds
         let fraction = duration > 0 ? min(0.98, seconds / duration) : 0
         guard speed.hasSuffix("x"), let rate = Double(speed.dropLast()), rate.isFinite, rate > 0 else {
             return (fraction, "")
@@ -581,5 +679,106 @@ struct EncodingProgress {
             return (fraction, speed)
         }
         return (fraction, "\(speed) · ETA \(remaining)")
+    }
+}
+
+extension RunMetrics {
+    mutating func checkOutput(_ source: Media, _ result: Media, settings: Settings, test: Bool) {
+        if !test, let input = source.sizeBytes, let output = result.sizeBytes, output > input {
+            warnings.append("Output is larger than the source.")
+        }
+        if source.hdr != result.hdr { warnings.append("HDR metadata changed.") }
+        let expected = test ? min(Double(settings.testSeconds), source.duration - Double(settings.testStart)) : source.duration
+        if expected > 0 && abs(expected - result.duration) > 1 {
+            warnings.append("Output duration differs from the expected duration by more than one second.")
+        }
+    }
+}
+
+// Compare decoded timestamps before accepting scores. The filter graph pairs frames by
+// ordinal so container time-base rounding cannot reuse the previous reference frame.
+struct FrameAlignment {
+    private var pending = [Int: Double]()
+    private var counts = [0, 0]
+    private var valid = true
+
+    var aligned: Bool { valid && counts[0] > 0 && counts[0] == counts[1] && pending.isEmpty }
+
+    mutating func consume(_ line: String) {
+        guard valid else { return }
+        let parts = line.split(separator: " ")
+        guard parts.count == 3, let stream = Int(parts[0]), counts.indices.contains(stream),
+              let frame = Int(parts[1]), frame == counts[stream],
+              let pts = Double(parts[2]), pts.isFinite, pts >= 0 else {
+            valid = false
+            return
+        }
+        counts[stream] += 1
+        if let other = pending.removeValue(forKey: frame) {
+            valid = abs(other - pts) <= 2_000
+        } else if pending.count < 4096 {
+            pending[frame] = pts
+        } else {
+            valid = false
+        }
+    }
+}
+
+extension Engine {
+    private func measureQuality(_ source: Media, _ output: Media) throws {
+        guard let original = source.tracks.first(where: { $0.kind == "Video" }),
+              let encoded = output.tracks.first(where: { $0.kind == "Video" }),
+              source.hdr.isEmpty, output.hdr.isEmpty,
+              let width = source.width, let height = source.height,
+              width == output.width, height == output.height,
+              let fps = source.fps, let outputFPS = output.fps, abs(fps - outputFPS) < 0.001,
+              let format = source.pixelFormat, format == output.pixelFormat,
+              ["yuv420p", "yuv420p10le"].contains(format) else {
+            metrics.warnings.append("Quality skipped: requires matching SDR 4:2:0 video, dimensions, pixel format and FPS.")
+            return
+        }
+        let filters = [
+            "[0:\(encoded.id)]settb=AVTB,setpts=PTS-STARTPTS,split[outputTime][out]",
+            "[1:\(original.id)]settb=AVTB,setpts=PTS-STARTPTS,split[sourceTime][src]",
+            "[src]setpts=N,split=3[r1][r2][r3]", "[out]setpts=N[distorted]",
+            "[distorted][r1]ssim=shortest=1[s]", "[s][r2]psnr=shortest=1[p]",
+            "[p][r3]libvmaf=shortest=1[v]"
+        ]
+        let args = ["-hide_banner", "-nostdin", "-nostats", "-xerror",
+                    "-protocol_whitelist", "file", "-i", output.url.path,
+                    "-protocol_whitelist", "file", "-i", source.url.path,
+                    "-filter_complex", filters.joined(separator: ";"),
+                    "-map", "[outputTime]", "-map", "[sourceTime]", "-map", "[v]",
+                    "-fps_mode", "passthrough", "-enc_time_base", "filter",
+                    "-stats_mux_pre:0", "pipe:1", "-stats_mux_pre:1", "pipe:1",
+                    "-stats_mux_pre_fmt", "{sidx} {n} {pts}", "-f", "null", "-"]
+        var alignment = FrameAlignment()
+        do {
+            let log = try invoke("ffmpeg", args, captureLog: true) { alignment.consume($0) }
+            guard alignment.aligned else {
+                metrics.warnings.append("Quality skipped: frame counts or timestamps did not align.")
+                return
+            }
+            let lines = String(decoding: log, as: UTF8.self).components(separatedBy: "\n")
+            func score(_ filter: String, _ label: String) -> Double? {
+                guard let line = lines.last(where: { $0.hasPrefix("[Parsed_\(filter)_") && $0.contains(label) }),
+                      let token = line.components(separatedBy: label).last?.split(separator: " ").first else { return nil }
+                return Double(token)
+            }
+            guard let vmaf = score("libvmaf", "VMAF score:"), vmaf.isFinite,
+                  let ssim = score("ssim", "All:"), ssim.isFinite,
+                  let psnr = score("psnr", "average:"), psnr.isFinite || psnr == .infinity else {
+                metrics.warnings.append("Quality unavailable: incomplete FFmpeg scores.")
+                return
+            }
+            metrics.vmaf = vmaf
+            metrics.ssim = ssim
+            metrics.psnr = psnr.isFinite ? psnr : nil
+            metrics.psnrInfinite = psnr == .infinity
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            metrics.warnings.append("Quality unavailable: FFmpeg could not compare these streams.")
+        }
     }
 }

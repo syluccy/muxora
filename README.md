@@ -25,6 +25,16 @@ Encode and Remux produce MKV files. Existing targets are skipped or numbered. **
 
 Session data, including paths, stream metadata, settings, saved profiles and recent history, lives in `~/Library/Application Support/Muxora/session.json`. Imported JSON profiles enable backups and disable sleep actions. Update checks contact GitHub Releases and do not install updates.
 
+## Reports
+
+Batch reports are enabled by default. Open Reports to review results and export HTML, PDF, CSV or JSON. For automatic exports, choose a format before starting. Exports go to the Reports/Exports subfolder unless you select another folder. Report files include local paths and media metadata. Review them before sharing. A report save or export failure prevents automatic sleep.
+
+Muxora stores one JSON file per batch in `~/Library/Application Support/Muxora/Reports/`. Back up this folder alongside the session file. Clearing recent job history does not delete reports. Lifetime and calendar-month totals use the stored reports, independent of the 500-job history limit. Months use the completion date in local time. Earlier jobs without reports are not reconstructed.
+
+Savings compare completed files with both input and output sizes available. Negative savings indicate growth. Totals exclude backups, temporary files and filesystem overhead. Quick Edit compares the original and replacement sizes. Test clips have separate reports and do not count toward savings or historical totals. Active time excludes pauses. Processing speed compares media duration with active processing time.
+
+Optional quality analysis compares decoded video against the source and adds processing time, CPU use and disk reads. VMAF, SSIM and PSNR depend on filter support and compatible streams. Missing measurements are unavailable, not a score of zero.
+
 ## Live automation
 
 While the queue runs or is paused, changing idle sleep prevention takes effect immediately. Notification and sleep preferences, including the countdown duration, use their latest values when processing finishes. Turning off sleep cancels a pending countdown. Sleep requires at least one successful job, a complete scan and no failures or cancellations. Test clips never trigger sleep.

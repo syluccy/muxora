@@ -2,31 +2,44 @@ import SwiftUI
 
 enum WorkspaceSheet: String, Identifiable {
     case review = "Review queue", test = "Test clip", history = "History", profiles = "Profiles"
+    case reports = "Encoding Report"
     var id: String { rawValue }
 }
 
 struct WorkspaceDialog: View {
     @ObservedObject var model: AppModel
     let sheet: WorkspaceSheet
+    let showReports: () -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var name = ""
     private var test: Bool { sheet == .test }
-    private var queue: [Job] { model.jobs.filter { test ? $0.id == model.selected : $0.status == "Pending" } }
+    private var queue: [Job] {
+        model.jobs.filter { job in
+            if test { return job.id == model.selected }
+            return job.status == "Pending" ||
+                (model.settings.reportsEnabled != false && job.probeError != nil && job.probeReported != true)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
                 Text(sheet.rawValue).font(.title2.bold())
                 Spacer()
+                if let seconds = model.countdown {
+                    Label("Sleep in \(seconds)s", systemImage: "moon.fill")
+                    Button("Cancel sleep", action: model.cancelSleep)
+                }
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Divider()
             switch sheet {
+            case .reports: ReportView(model: model)
             case .profiles: profiles
             case .history: history
             case .review, .test: review
             }
-        }.padding(22).frame(width: 650, height: 540)
+        }.padding(22).frame(width: sheet == .reports ? 850 : 650, height: sheet == .reports ? 580 : 540)
     }
 
     private var review: some View {
@@ -52,10 +65,10 @@ struct WorkspaceDialog: View {
             HStack {
                 Text("\(runnable) ready · \(plans.count - runnable) blocked or skipped").foregroundStyle(.secondary)
                 Spacer()
-                Button(test ? "Create test clip" : "Start queue") {
+                Button(test ? "Create test clip" : runnable == 0 ? "Create report" : "Start queue") {
                     dismiss()
-                    Task { @MainActor in model.start(test: test) }
-                }.buttonStyle(.borderedProminent).controlSize(.large).disabled(runnable == 0 || model.running || model.scanning)
+                    Task { @MainActor in model.start(test: test, reportOnly: runnable == 0) }
+                }.buttonStyle(.borderedProminent).controlSize(.large).disabled(items.isEmpty || (runnable == 0 && (test || model.settings.reportsEnabled == false)) || model.running || model.scanning)
             }
         }
     }
@@ -87,6 +100,7 @@ struct WorkspaceDialog: View {
 
     private var history: some View {
         Group {
+            Button("Encoding reports and statistics…", action: showReports)
             if model.history.isEmpty { ContentUnavailableView("No history yet", systemImage: "clock") }
             else {
                 List(model.history.indices, id: \.self) { i in
