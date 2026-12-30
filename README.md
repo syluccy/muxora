@@ -51,6 +51,37 @@ Open **Encoding > Video** and adjust the settings before starting the queue.
 
 The estimated time remaining updates during processing as the measured speed changes. For example, `ETA 1d 03h 20m 15s` means 1 day, 3 hours, 20 minutes and 15 seconds remaining.
 
-## Distribution
+## Prepare a release
 
-This local package uses ad hoc app signing. It is not signed with Developer ID or notarized. Gatekeeper may block downloads from GitHub. Before publishing an unsigned GitHub release, review each bundled component's license, provide the required notices and corresponding source, and verify compatibility on clean Macs. Developer ID signing, notarization and stapling are optional future distribution improvements. The MIT license covers original Muxora source only. See `scripts/vendor-lock.json` for pinned third-party inputs.
+From a Git checkout on Apple Silicon, run `scripts/release.sh`. It reads the version from `Resources/Info.plist`, runs the packaging tests, rebuilds the installer in a private workspace under `.build/`, and runs the Swift tests against the bundled helpers. It expands the package without installing it, checks the payload, metadata, signatures, arm64 deployment targets and linked libraries, and collects pinned third-party sources. Downloads are cached under `.build/vendor/` and `.build/sources/`. Run only one preparation at a time.
+
+A successful run produces four files under `dist/release/0.3.1/` for this version.
+
+- `Muxora-0.3.1-arm64.pkg`
+- `Muxora-ThirdParty-Sources.tar.gz`
+- `THIRD_PARTY_NOTICES.md`
+- `SHA256SUMS.txt`
+
+The existing app stays untouched. A successful rebuild moves the previous same-version output to `.build/previous.*/`. A failed build may leave an earlier release in place. Check the exit status before using any files. Dirty checkouts produce preview builds only.
+
+On GitHub, select **Actions → Prepare release → Run workflow** and choose the reviewed ref. The manual workflow has read-only repository access and stores the files as a single Actions artifact. It does not create tags, create releases or publish assets.
+
+## Distribution checks
+
+The app uses ad hoc signatures. The installer is unsigned and the distribution is not notarized. Gatekeeper may block installation or launch. Never disable system protections to pass these checks.
+
+1. On a clean Apple Silicon Mac running macOS 15 without Homebrew or media tools, download all four files together. Run `shasum -a 256 -c SHA256SUMS.txt` in their directory. Confirm the hashes against a trusted copy.
+2. Open the installer normally, record any Gatekeeper warnings or blocks, and check that Muxora appears in Applications. Launch it, confirm the version and inspect a sample video.
+3. Test Encode and Remux, then Quick Edit on a disposable MKV copy. Reopen the outputs and check playback, tracks and metadata. Repeat on the latest supported macOS. Record any blocked step as unverified.
+
+The MIT license covers original Muxora code only. Review [third-party notices](THIRD_PARTY_NOTICES.md), [pinned inputs](scripts/vendor-lock.json), embedded licenses and the source archive before distribution. Verify source correspondence, patches, build instructions and any relinking requirements for the actual binaries, including upstream prebuilt components. Checksums alone cannot establish license compliance. Resolve gaps before publication and keep required source available with the binaries.
+
+## Upload separately
+
+Only after explicit publication approval, use a clean checkout of the existing remote tag and prepare the package again locally. An existing published GitHub release for that tag and an authenticated GitHub CLI with write access are required. For this version, run the following separate command after the checks above.
+
+```sh
+python3 scripts/upload_release.py --approved-tag v0.3.1
+```
+
+The uploader checks the version, remote tag commit, local preparation receipt, exact filenames and checksums. It refuses existing asset names. It cannot upload a downloaded Actions artifact alone. If an upload fails, inspect the release for partial uploads before taking further action.

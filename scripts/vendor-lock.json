@@ -93,7 +93,7 @@
     "name": "svt-av1",
     "url": "https://ghcr.io/v2/homebrew/core/svt-av1/blobs/sha256:99c39895e407e8a344ceb3d4139b102cab2c35e1b380051b19b3896ad82975bc",
     "sha256": "99c39895e407e8a344ceb3d4139b102cab2c35e1b380051b19b3896ad82975bc",
-    "license": "BSD-3-Clause",
+    "license": "BSD-3-Clause-Clear AND BSD-2-Clause",
     "version": "4.3.0",
     "source": "https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.3.0/SVT-AV1-v4.3.0.tar.bz2",
     "checksum": "9223ce06e6172ad41357ed23b3b00f036e03794b86b0e20ea9ccb3f648b8955d"
@@ -104,8 +104,8 @@
     "sha256": "a613d44ead5d3999270970f41283eadfad8001061faf063945def6b8fb5145f4",
     "license": "GPL-2.0-or-later",
     "version": "r3222",
-    "source": "https://code.videolan.org/videolan/x264.git",
-    "checksum": null,
+    "source": "https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2",
+    "checksum": "6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224",
     "source_revision": "b35605ace3ddf7c1a5d67a2eb553f034aef41d55"
   },
   {
@@ -132,7 +132,34 @@
     "sha256": "ce35092310e8f51a0cc0a1b5ba52fe2ca8fea8af4a8c0e4cf9f07bb70ecd3bd5",
     "license": "GPL-2.0-only",
     "version": "104.0",
-    "source": "https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz"
+    "source": "https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz",
+    "checksum": "8f07b39d6cea1aad029f253e0e6e6a54c0e0f3ba91bfc3b2157915630d48a62b",
+    "supplementary_sources": [
+      {
+        "name": "gmp",
+        "version": "6.3.0",
+        "source": "https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz",
+        "checksum": "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898"
+      },
+      {
+        "name": "gettext",
+        "version": "0.23",
+        "source": "https://ftp.gnu.org/gnu/gettext/gettext-0.23.tar.lz",
+        "checksum": "9878994930a8e09f1e3186203b3ff2accb2c4e67ddc6098b2c1e4a74364d3c5a"
+      },
+      {
+        "name": "libiconv",
+        "version": "1.16",
+        "source": "https://ftp.gnu.org/gnu/libiconv/libiconv-1.16.tar.gz",
+        "checksum": "e6a1b1b589654277ee790cce3734f07876ac4ccfaecbee8afa0b649cf529cc04"
+      },
+      {
+        "name": "zlib",
+        "version": "1.4",
+        "source": "https://zlib.net/fossils/zlib-1.4.tar.gz",
+        "checksum": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
+      }
+    ]
   },
   {
     "name": "7zz",

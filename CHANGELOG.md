@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-30
+
+- Bundled the project license and third-party notices with the app.
+- Added isolated installer checks, pinned source collection and SHA-256 checksums for local and manual GitHub Actions release preparation.
+
 ## 0.3.0 - 2026-12-30
 
 - Added persistent batch reports, file comparisons, monthly and lifetime totals, and encoder performance summaries.
