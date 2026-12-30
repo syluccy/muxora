@@ -44,11 +44,46 @@ def locate(root, filename):
 
 
 def notices(root, name):
+    copied = 0
     for file in root.rglob("*"):
-        if file.name.lower().startswith(("license", "copying", "copyright", "notice", "authors")) and file.is_file():
+        if any(part.startswith(".") or ":" in part for part in file.relative_to(root).parts):
+            continue
+        title = file.name.lower().split(".")[0].split("-")[0]
+        if title in {"license", "licence", "copying", "copyright", "notice", "authors", "patents"} and file.is_file():
+            if root not in file.resolve().parents:
+                raise ValueError(f"Unexpected notice symlink: {file}")
             target = NOTICES / name / file.relative_to(root)
             target.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(file, target)
+            copied += 1
+    if not copied:
+        raise ValueError(f"No license notices found for {name}")
+
+
+def install_notices(work):
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        target = NOTICES.parent / name
+        if target.is_symlink():
+            raise ValueError(f"Refusing to replace a linked notice: {target}")
+        shutil.copyfile(ROOT / name, target)
+    extra = ROOT / "Resources/ThirdParty"
+    for source in extra.rglob("*"):
+        relative = source.relative_to(extra)
+        if any(part.startswith(".") or ":" in part for part in relative.parts):
+            continue
+        if source.is_symlink():
+            raise ValueError(f"Unexpected notice symlink: {source}")
+        if source.is_file():
+            target = NOTICES / relative
+            target.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(source, target)
+    for license_name in ("COPYING.GPLv2", "COPYING.GPLv3", "COPYING.LGPLv2.1", "COPYING.LGPLv3"):
+        shutil.copyfile(locate(work / "ffmpeg", license_name), NOTICES / "mkv" / license_name)
+    (NOTICES / "mkv/Qt.txt").write_text(
+        "MKVToolNix 104.0 includes Qt Core 6.11.2 by The Qt Company and contributors.\n"
+        "GPL-2.0-only option. See COPYING.GPLv2 and ../Qt for further notices.\n"
+        "https://www.qt.io/licensing/  https://code.qt.io/cgit/qt/qtbase.git/\n")
+    shutil.copyfile(LOCK, NOTICES / LOCK.name)
 
 
 def extract(work):
@@ -67,14 +102,11 @@ def extract(work):
     run(sevenzip, "x", "-y", "-bd", "-o" + str(mkv), archives["mkv"],
         "MKVToolNix.app/Contents/MacOS/mkvpropedit",
         "MKVToolNix.app/Contents/MacOS/libs/libQt6Core.6.11.2.dylib",
-        "COPYING.txt")
+        "COPYING.txt", "README.txt", "README.macOS.txt")
     notices(mkv, "mkv")
-    shutil.copyfile(locate(work / "ffmpeg", "COPYING.GPLv2"), NOTICES / "mkv/COPYING.GPLv2")
-    (NOTICES / "mkv/Qt.txt").write_text(
-        "MKVToolNix 104.0 includes Qt Core 6.11.2 by The Qt Company and contributors.\n"
-        "https://www.qt.io/licensing/  https://code.qt.io/cgit/qt/qtbase.git/\n")
-    shutil.copyfile(locate(work / "ffmpeg", "COPYING.LGPLv3"), NOTICES / "mkv/COPYING.LGPLv3")
-    shutil.copyfile(LOCK, NOTICES / LOCK.name)
+    for name in ("README.txt", "README.macOS.txt"):
+        shutil.copyfile(mkv / name, NOTICES / "mkv" / name)
+    install_notices(work)
 
 
 def bundle(work):
