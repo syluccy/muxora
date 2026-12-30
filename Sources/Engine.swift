@@ -1,0 +1,585 @@
+import Foundation
+import Darwin
+
+private struct MediaError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+private final class Diagnostics {
+    var tail = Data()
+    func read(_ file: FileHandle) {
+        while true {
+            let chunk = file.availableData
+            if chunk.isEmpty { return }
+            tail.append(chunk)
+            tail = tail.suffix(8192)
+        }
+    }
+}
+
+final class Engine {
+    private let gate = NSCondition()
+    private var stopped = false
+    private var paused = false
+    private var process: Process?
+    private let fm = FileManager.default
+
+    func pause(_ value: Bool) {
+        gate.lock()
+        defer { gate.unlock() }
+        guard !stopped, paused != value else { return }
+        paused = value
+        if let task = process, task.isRunning {
+            _ = value ? task.suspend() : task.resume()
+        }
+        gate.broadcast()
+    }
+
+    func cancel() {
+        gate.lock()
+        defer { gate.unlock() }
+        stopped = true
+        if let task = process, task.isRunning {
+            kill(task.processIdentifier, SIGKILL)
+        }
+        gate.broadcast()
+    }
+
+    private func checkpoint() throws {
+        gate.lock()
+        defer { gate.unlock() }
+        while paused && !stopped { gate.wait() }
+        if stopped { throw CancellationError() }
+    }
+
+    private func launch(_ task: Process) throws {
+        gate.lock()
+        defer { gate.unlock() }
+        while paused && !stopped { gate.wait() }
+        if stopped { throw CancellationError() }
+        try task.run()
+        process = task
+    }
+
+    @discardableResult
+    private func invoke(_ tool: String, _ arguments: [String], line: ((String) -> Void)? = nil) throws -> Data {
+        let task = Process()
+        let bundle = Bundle.main.bundleURL
+        let directory = bundle.pathExtension == "app" ? bundle.appendingPathComponent("Contents/Helpers")
+            : URL(fileURLWithPath: "/opt/homebrew/bin")
+        let executable = directory.appendingPathComponent(tool)
+        guard fm.isExecutableFile(atPath: executable.path) else {
+            throw MediaError("Missing executable: \(executable.path)")
+        }
+        task.executableURL = executable
+        task.arguments = arguments
+        let out = Pipe(), err = Pipe()
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = out
+        task.standardError = err
+        try launch(task)
+        let diagnostics = Diagnostics()
+        let group = DispatchGroup()
+        DispatchQueue.global().async(group: group) { diagnostics.read(err.fileHandleForReading) }
+        var data = Data()
+        while true {
+            let part = out.fileHandleForReading.availableData
+            if part.isEmpty { break }
+            data.append(part)
+            if let line {
+                while let end = data.firstIndex(of: 10) {
+                    line(String(decoding: data[..<end], as: UTF8.self))
+                    data.removeSubrange(...end)
+                }
+            }
+        }
+        task.waitUntilExit()
+        group.wait()
+        gate.lock()
+        process = nil
+        gate.unlock()
+        try checkpoint()
+        guard task.terminationStatus == 0 else {
+            let message = String(decoding: diagnostics.tail.isEmpty ? data.suffix(4096) : diagnostics.tail, as: UTF8.self)
+            throw MediaError("\(tool) failed (\(task.terminationStatus)): \(message)")
+        }
+        return data
+    }
+
+    func probe(_ url: URL) throws -> Media {
+        typealias Object = [String: Any]
+        guard url.isFileURL else { throw MediaError("Only local files are supported.") }
+        let identity = try fingerprint(url)
+        let bytes = try invoke("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-show_streams",
+            "-show_format", "-show_chapters", "-of", "json", url.path])
+        guard let object = try JSONSerialization.jsonObject(with: bytes) as? Object,
+              let streams = object["streams"] as? [Object] else { throw MediaError("Invalid media description.") }
+        var media = Media(url: url)
+        media.chapters = (object["chapters"] as? [Object])?.count ?? 0
+        let format = object["format"] as? Object
+        if let duration = Double(format?["duration"] as? String ?? ""), duration.isFinite && duration > 0 {
+            media.duration = duration
+        }
+        var hdr = Set<String>()
+        for stream in streams {
+            guard let index = stream["index"] as? Int else { throw MediaError("Invalid stream index.") }
+            let flags = stream["disposition"] as? [String: Int] ?? [:]
+            let tags = stream["tags"] as? [String: String] ?? [:]
+            let kind = flags["attached_pic"] == 1 ? "Cover" : (stream["codec_type"] as? String ?? "unknown").capitalized
+            var track = Track(id: index, kind: kind, codec: stream["codec_name"] as? String ?? "unknown",
+                              language: tags["language"] ?? "und", title: tags["title"] ?? "",
+                              channels: stream["channels"] as? Int ?? 0, isDefault: flags["default"] == 1,
+                              forced: flags["forced"] == 1)
+            track.dispositions = flags.filter { $0.value == 1 }.keys.sorted()
+            track.stats = tags.keys.filter { key in
+                let name = key.uppercased()
+                return name.hasPrefix("_STATISTICS_") || ["BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION"]
+                    .contains { name == $0 || name.hasPrefix($0 + "-") }
+            }.sorted()
+            media.tracks.append(track)
+            if kind == "Video" {
+                switch stream["color_transfer"] as? String {
+                case "smpte2084": hdr.insert("HDR (PQ)")
+                case "arib-std-b67": hdr.insert("HLG")
+                default: break
+                }
+                for side in stream["side_data_list"] as? [Object] ?? [] {
+                    let key = (side["side_data_type"] as? String ?? "").lowercased()
+                    if key.contains("dovi") || key.contains("dolby vision") { hdr.insert("Dolby Vision") }
+                    if key.contains("mastering display") || key.contains("hdr") { hdr.insert("HDR") }
+                }
+            }
+        }
+        media.hdr = hdr.sorted().joined(separator: ", ")
+        guard try fingerprint(url) == identity else { throw MediaError("Source changed while probing.") }
+        media.fingerprint = identity
+        return media
+    }
+}
+
+private struct StreamPlan {
+    var input: Track
+    var output: Track
+    var position: Int
+    var codec = "copy"
+    var bitrate = 0
+    var priority = 0
+    var languageRank = Int.max
+    var duplicate = false
+}
+
+private struct MediaPlan {
+    var plan = Plan()
+    var streams: [StreamPlan] = []
+    var edits: [String] = []
+    mutating func block(_ message: String) {
+        plan.warnings.append(message)
+        plan.blocked = true
+    }
+}
+
+extension Rule {
+    func matches(_ track: Track, _ number: Int) -> Bool {
+        func matchesValue(_ pattern: String, _ value: String) -> Bool {
+            pattern.isEmpty || pattern == "*" || pattern.caseInsensitiveCompare(value) == .orderedSame
+        }
+        return kind == track.kind && (position == 0 || position == number) &&
+            matchesValue(language, track.language) && matchesValue(codec, track.codec) &&
+            (contains.isEmpty || contains == "*" || track.title.localizedCaseInsensitiveContains(contains)) &&
+            (flag == "Any" || (flag == "Default" && track.isDefault) || (flag == "Forced" && track.forced))
+    }
+}
+
+private func render(_ template: String, _ track: Track) -> String {
+    let channel = [1: "1.0", 2: "2.0", 6: "5.1", 8: "7.1"][track.channels] ?? "\(track.channels).0"
+    let name = ["opus":"Opus", "ac3":"AC3", "eac3":"E-AC3"][track.codec] ?? track.codec.uppercased()
+    return template.replacingOccurrences(of: "{codec}", with: name)
+        .replacingOccurrences(of: "{channels}", with: channel)
+        .replacingOccurrences(of: "{language}", with: track.language)
+}
+
+extension Engine {
+    func plan(_ media: Media, settings: Settings, source: URL, destination: URL?, test: Bool) -> Plan {
+        prepare(media, settings, source, destination, test).plan
+    }
+
+    private func prepare(_ media: Media, _ s: Settings, _ source: URL, _ destination: URL?, _ test: Bool) -> MediaPlan {
+        var job = MediaPlan()
+        if (try? s.validatedProfile()) == nil {
+            job.block("Invalid profile settings.")
+            job.plan.summary = "Blocked"
+            return job
+        }
+        if !["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"].contains(s.preset) {
+            job.block("Invalid x265 preset.")
+        }
+        let quick = s.mode == "Quick Edit"
+        let encode = s.mode == "Encode"
+        let videos = media.tracks.filter { $0.kind == "Video" }
+        if videos.isEmpty { job.block("No video stream.") }
+        if encode && s.hevc == "Skip file" && videos.first?.codec == "hevc" {
+            job.plan.skip = true
+            job.plan.summary = "Skipped HEVC source"
+            return job
+        }
+        if quick {
+            if media.url.pathExtension.lowercased() != "mkv" || test { job.block("Quick Edit requires an MKV and cannot create samples.") }
+            if !s.languages.isEmpty || !s.chapters || !s.metadata { job.block("Quick Edit only changes track metadata.") }
+            if s.backup && fm.fileExists(atPath: media.url.appendingPathExtension("bak").path) {
+                job.block("Backup already exists. Move the .bak file before editing.")
+            }
+            if !s.backup { job.plan.warnings.append("Original will be replaced without a backup.") }
+        }
+        if test && (s.testStart < 0 || s.testSeconds <= 0 || (media.duration > 0 && Double(s.testStart) >= media.duration)) {
+            job.block("Invalid sample interval.")
+        }
+        let languages = s.languages.lowercased().split { ", ;\n".contains($0) }.map(String.init)
+        var positions = [String: Int]()
+        var counts = Array(repeating: 0, count: s.rules.count)
+        var encoder = "remux"
+        for track in media.tracks {
+            positions[track.kind, default: 0] += 1
+            let number = positions[track.kind]!
+            var item = StreamPlan(input: track, output: track, position: number)
+            let label = "\(track.kind) \(number) · \(track.codec) \(track.language) \(track.title)"
+            if track.kind == "Video" && encode && s.video != "Copy" && !(track.codec == "hevc" && s.hevc == "Copy video") {
+                item.codec = s.video == "Apple HEVC" ? "hevc_videotoolbox" : "libx265"
+                item.output.codec = "hevc"
+                encoder = s.video == "Apple HEVC" ? "hevc" : "x265"
+            }
+            guard ["Audio", "Subtitle"].contains(track.kind) else {
+                if !quick && track.kind == "Data" { job.block("MKV cannot preserve data stream #\(track.id).") }
+                job.streams.append(item)
+                continue
+            }
+            let match = s.rules.firstIndex { $0.matches(track, number) }
+            if let match { counts[match] += 1 }
+            let rule = match.map { s.rules[$0] } ?? Rule()
+            let stereo = ["Convert to stereo", "Add stereo"].contains(rule.action)
+            if quick && (!["Rename", "Keep"].contains(rule.action) || rule.priority != 0) {
+                job.block("Quick Edit cannot remove, convert or reorder tracks.")
+            }
+            if rule.action == "Remove" {
+                job.plan.details.append("\(label) → Remove")
+                continue
+            }
+            if stereo && track.kind != "Audio" { job.block("Stereo conversion requires an audio track.") }
+            item.priority = rule.priority
+            if rule.action == "Add stereo" {
+                item.languageRank = languages.firstIndex(of: track.language.lowercased()) ?? Int.max
+                job.streams.append(item)
+                item.duplicate = true
+                item.output.isDefault = false
+            }
+            if !rule.newLanguage.isEmpty {
+                if rule.newLanguage.range(of: "^[a-zA-Z]{3}$", options: .regularExpression) == nil {
+                    job.block("Use a three-letter language code.")
+                }
+                item.output.language = rule.newLanguage.lowercased()
+            }
+            item.languageRank = languages.firstIndex(of: item.output.language.lowercased()) ?? Int.max
+            if rule.defaultFlag != "Keep" { item.output.isDefault = rule.defaultFlag == "On" }
+            if rule.forcedFlag != "Keep" { item.output.forced = rule.forcedFlag == "On" }
+            if track.kind == "Audio" && (stereo || (encode && s.audio != "Copy" && !["Keep", "Copy"].contains(rule.action))) {
+                let selected = stereo && rule.outputCodec != "Profile" ? rule.outputCodec : (s.audio == "Copy" ? "Opus" : s.audio)
+                item.output.codec = selected.lowercased().replacingOccurrences(of: "-", with: "")
+                item.codec = selected == "Opus" ? "libopus" : item.output.codec
+                if stereo || s.channels == "Stereo" { item.output.channels = 2 }
+                item.bitrate = rule.bitrate == 0 ? s.bitrate : rule.bitrate
+                if selected == "Copy" { job.block("Select a stereo encoder.") }
+                if ["AC3", "E-AC3"].contains(selected) && item.output.channels > 6 {
+                    job.block("Dolby audio requires at most six channels.")
+                }
+                if selected == "AC3" && ![32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640].contains(item.bitrate) {
+                    job.block("Unsupported AC3 bitrate.")
+                }
+                if selected == "Opus" && (!(6...512).contains(item.bitrate) || item.output.channels > 8) {
+                    job.block("Opus requires 6–512 kb/s and at most eight channels.")
+                }
+                if !s.audioTitle.isEmpty { item.output.title = render(s.audioTitle, item.output) }
+            }
+            if !rule.title.isEmpty { item.output.title = render(rule.title, item.output) }
+            if !quick && track.codec == "mov_text" {
+                item.codec = "srt"
+                item.output.codec = "subrip"
+                job.plan.warnings.append("Converting mov_text to SRT for MKV. Subtitle styling may change.")
+            }
+            if quick {
+                var options = [String]()
+                if item.output.language != track.language { options += ["--set", "language=\(item.output.language)"] }
+                if item.output.title != track.title { options += ["--set", "name=\(item.output.title)"] }
+                if item.output.isDefault != track.isDefault { options += ["--set", "flag-default=\(item.output.isDefault ? 1 : 0)"] }
+                if item.output.forced != track.forced { options += ["--set", "flag-forced=\(item.output.forced ? 1 : 0)"] }
+                if !options.isEmpty {
+                    let kind = track.kind == "Audio" ? "a" : "s"
+                    job.edits += ["--edit", "track:\(kind)\(number)"] + options
+                }
+            }
+            job.streams.append(item)
+        }
+        for (i, count) in counts.enumerated() {
+            let rule = s.rules[i]
+            if count == 0 {
+                let message = "Rule \(i + 1) matched no available tracks."
+                job.plan.warnings.append(message)
+            }
+            if count > 1 && rule.action == "Remove" && rule.language != "*" && rule.codec != "*" {
+                job.block("Rule \(i + 1) removes multiple tracks. Use a position or an explicit * filter.")
+            }
+        }
+        for kind in ["Audio", "Subtitle"] {
+            let indices = job.streams.indices.filter { job.streams[$0].input.kind == kind }
+            let ordered = indices.map { job.streams[$0] }.sorted {
+                if $0.priority != $1.priority { return $0.priority > $1.priority }
+                return $0.languageRank < $1.languageRank
+            }
+            for (i, stream) in zip(indices, ordered) { job.streams[i] = stream }
+            if ordered.filter({ $0.output.isDefault }).count > 1 { job.plan.warnings.append("Multiple default \(kind.lowercased()) tracks.") }
+            if indices.isEmpty && media.tracks.contains(where: { $0.kind == kind }) {
+                job.plan.warnings.append("All \(kind.lowercased()) tracks removed.")
+            }
+        }
+        if !media.hdr.isEmpty && encoder != "remux" { job.plan.warnings.append("\(media.hdr) metadata may be lost during video encoding.") }
+        for item in job.streams {
+            let t = item.output
+            let action = item.duplicate ? "Copy + stereo" : item.codec
+            let flags = (t.isDefault ? " default" : "") + (t.forced ? " forced" : "")
+            job.plan.details.append("\(t.kind) \(item.position) · \(item.input.codec) → \(action) \(t.codec) \(t.language) \(t.title)\(flags)")
+        }
+        if quick {
+            job.plan.output = media.url
+            if job.edits.isEmpty && !job.plan.blocked {
+                job.plan.skip = true
+                job.plan.warnings.append("No metadata changes.")
+            }
+        } else {
+            setOutput(&job, media.url, s, source, destination, encoder, test)
+        }
+        job.plan.summary = job.plan.blocked ? "Blocked" : job.plan.skip ? "Skipped" : quick ? "Edit MKV metadata" :
+            "\(encoder) · \(job.streams.count) streams → \(job.plan.output?.lastPathComponent ?? "")"
+        return job
+    }
+
+    private func setOutput(_ job: inout MediaPlan, _ input: URL, _ s: Settings, _ source: URL,
+                           _ destination: URL?, _ encoder: String, _ test: Bool) {
+        let parent = input.deletingLastPathComponent()
+        var directory = destination ?? parent
+        func safe(_ text: String) -> Bool {
+            !text.isEmpty && text != "." && text != ".." && !text.contains("/") && !text.contains("\0")
+        }
+        if s.layout == "Encode subfolder" {
+            guard safe(s.subfolder) else { job.block("Invalid subfolder name."); return }
+            directory = parent.appendingPathComponent(s.subfolder, isDirectory: true)
+        } else if destination == nil {
+            job.block("Choose a destination folder.")
+            return
+        } else if s.layout == "Preserve structure" && source.standardizedFileURL.path != input.standardizedFileURL.path {
+            let root = source.standardizedFileURL.pathComponents
+            let parts = parent.standardizedFileURL.pathComponents
+            guard parts.starts(with: root) else { job.block("Input lies outside source folder."); return }
+            for part in parts.dropFirst(root.count) { directory.appendPathComponent(part, isDirectory: true) }
+        }
+        let base = input.deletingPathExtension().lastPathComponent
+        var name = base
+        if s.naming == "Automatic" {
+            if encoder != "remux" { name = base.replacingOccurrences(of: "[Hh]\\.?264", with: encoder, options: .regularExpression) }
+            if name == base { name += "." + encoder }
+        } else if s.naming == "Custom" {
+            name = s.template.replacingOccurrences(of: "{encoder}", with: encoder).replacingOccurrences(of: "{name}", with: base)
+        }
+        guard safe(name) else { job.block("Invalid output name."); return }
+        if test { name += ".sample" }
+        var url = directory.appendingPathComponent(name + ".mkv")
+        if fm.fileExists(atPath: url.path) {
+            if s.collision == "Number" {
+                var number = 2
+                while fm.fileExists(atPath: url.path) {
+                    url = directory.appendingPathComponent("\(name) (\(number)).mkv")
+                    number += 1
+                }
+            } else {
+                job.plan.skip = true
+                job.plan.warnings.append("Output already exists.")
+            }
+        }
+        job.plan.output = url
+    }
+}
+
+extension Engine {
+    private func fingerprint(_ url: URL) throws -> String {
+        let attributes = try fm.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let date = attributes[.modificationDate] as? Date else { throw MediaError("Expected a regular file.") }
+        return [.systemNumber, .systemFileNumber, .size].map {
+            (attributes[$0] as? NSNumber)?.stringValue ?? "-"
+        }.joined(separator: ":") + ":\(date.timeIntervalSince1970)"
+    }
+
+    private func arguments(_ job: MediaPlan, _ s: Settings, _ input: URL, _ output: URL, _ test: Bool) -> [String] {
+        var args = ["-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-n", "-progress", "pipe:1", "-nostats"]
+        if test { args += ["-ss", String(s.testStart)] }
+        args += ["-protocol_whitelist", "file", "-i", input.path]
+        if test { args += ["-t", String(s.testSeconds), "-avoid_negative_ts", "disabled"] }
+        for item in job.streams { args += ["-map", "0:\(item.input.id)"] }
+        args += ["-map_metadata", s.metadata ? "0" : "-1", "-map_chapters", s.chapters ? "0" : "-1"]
+        for (index, item) in job.streams.enumerated() {
+            let track = item.output
+            args += ["-c:\(index)", item.codec]
+            if item.codec != "copy" {
+                if track.kind == "Video" {
+                    args += videoOptions(item.codec, index: index, settings: s)
+                    if s.resolution != "Original" { args += ["-filter:\(index)", "scale=-2:\(s.resolution.dropLast())"] }
+                    if s.fps != "Original" { args += ["-r:\(index)", s.fps] }
+                } else if track.kind == "Audio" {
+                    if track.channels > 0 { args += ["-ac:\(index)", String(track.channels)] }
+                    if item.codec != "flac" { args += ["-b:\(index)", "\(item.bitrate)k"] }
+                    if item.codec == "libopus" {
+                        args += ["-vbr:\(index)", s.vbr ? "on" : "off", "-compression_level:\(index)", String(s.compression)]
+                    }
+                    if s.normalize { args += ["-filter:\(index)", "loudnorm"] }
+                }
+                if s.clearStats {
+                    for key in item.input.stats { args += ["-metadata:s:\(index)", key + "="] }
+                }
+            }
+            if ["Audio", "Subtitle"].contains(track.kind) {
+                args += ["-metadata:s:\(index)", "title=\(track.title)", "-metadata:s:\(index)", "language=\(track.language)"]
+            }
+            var flags = track.dispositions.filter { $0 != "default" && $0 != "forced" }
+            if track.isDefault { flags.append("default") }
+            if track.forced { flags.append("forced") }
+            args += ["-disposition:\(index)", flags.isEmpty ? "0" : flags.joined(separator: "+")]
+        }
+        return args + ["-f", "matroska", output.path]
+    }
+
+    private func validate(_ file: URL, _ job: MediaPlan, _ media: Media, _ s: Settings, _ test: Bool) throws {
+        let result = try probe(file)
+        guard result.duration > 0 || media.duration == 0,
+              result.tracks.count == job.streams.count,
+              test || result.chapters == (s.chapters ? media.chapters : 0) else {
+            throw MediaError("Validation failed: duration, stream or chapter count mismatch.")
+        }
+        for kind in Set(job.streams.map({ $0.output.kind })) {
+            let expected = job.streams.map(\.output).filter { $0.kind == kind }
+            let actual = result.tracks.filter { $0.kind == kind }
+            guard expected.count == actual.count else { throw MediaError("Missing \(kind) stream.") }
+            for (a, b) in zip(expected, actual) {
+                guard a.codec == b.codec,
+                      !["Audio", "Subtitle"].contains(kind) ||
+                      (a.title == b.title && a.language == b.language && a.channels == b.channels &&
+                       a.isDefault == b.isDefault && a.forced == b.forced) else {
+                    throw MediaError("Validation failed for \(kind) stream #\(a.id).")
+                }
+            }
+        }
+    }
+
+    func run(_ media: Media, settings s: Settings, source: URL, destination: URL?, test: Bool,
+             progress: @escaping (Double, String) -> Void) throws -> URL {
+        try checkpoint()
+        _ = try s.validatedProfile()
+        let job = prepare(media, s, source, destination, test)
+        guard !job.plan.blocked && !job.plan.skip, let output = job.plan.output else {
+            throw MediaError(job.plan.warnings.first ?? job.plan.summary)
+        }
+        func checkSource() throws {
+            guard try fingerprint(media.url) == media.fingerprint else {
+                throw MediaError("Source changed. Scan the file again.")
+            }
+        }
+        try checkSource()
+        let directory = output.deletingLastPathComponent()
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appendingPathComponent(".muxora-\(UUID().uuidString).mkv")
+        defer { try? fm.removeItem(at: temporary) }
+        if s.mode == "Quick Edit" {
+            try invoke("mkvpropedit", ["--version"])
+            progress(0.1, "Preparing edit")
+            try fm.copyItem(at: media.url, to: temporary)
+            guard try probe(temporary).tracks == media.tracks else { throw MediaError("Track order changed. Rescan the file.") }
+            try invoke("mkvpropedit", [temporary.path] + job.edits)
+        } else {
+            var parser = EncodingProgress(duration: media.duration, settings: s, test: test)
+            try invoke("ffmpeg", arguments(job, s, media.url, temporary, test)) { line in
+                if let update = parser.consume(line) { progress(update.fraction, update.detail) }
+            }
+        }
+        progress(0.99, "Validating")
+        try validate(temporary, job, media, s, test)
+        try checkpoint()
+        try checkSource()
+        if s.mode == "Quick Edit" {
+            if s.backup {
+                let backup = output.appendingPathExtension("bak")
+                try fm.copyItem(at: output, to: backup)
+            }
+            try checkpoint()
+            try checkSource()
+            guard rename(temporary.path, output.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } else {
+            guard renamex_np(temporary.path, output.path, UInt32(RENAME_EXCL)) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+        progress(1, "Complete")
+        return output
+    }
+}
+
+func videoOptions(_ codec: String, index: Int, settings s: Settings) -> [String] {
+    switch codec {
+    case "libx265":
+        return ["-crf:\(index)", String(s.crf), "-preset:\(index)", s.preset,
+                "-threads:\(index)", String(s.threads), "-x265-params:\(index)", "pools=\(s.threads):log-level=error"]
+    case "hevc_videotoolbox":
+        var args = ["-b:\(index)", "\(s.videoMbps)M"]
+        switch s.appleLoad {
+        case "Light": args += ["-power_efficient:\(index)", "1"]
+        case "High": args += ["-prio_speed:\(index)", "1"]
+        default: break
+        }
+        return args
+    default: return []
+    }
+}
+
+struct EncodingProgress {
+    private let duration: Double
+    private var speed = ""
+    private var microseconds: Double?
+
+    init(duration: Double, settings: Settings, test: Bool) {
+        let available = duration.isFinite && duration > 0 ? duration : 0
+        self.duration = test ? min(Double(settings.testSeconds), max(0, available - Double(settings.testStart))) : available
+    }
+
+    static func eta(_ seconds: Double) -> String? {
+        guard seconds >= 0, let total = Int(exactly: seconds.rounded(.up)) else { return nil }
+        let days = total / 86400, hours = total / 3600 % 24, minutes = total / 60 % 60
+        let tail = String(format: "%02ds", total % 60)
+        if days > 0 { return "\(days)d " + String(format: "%02dh %02dm ", hours, minutes) + tail }
+        if hours > 0 { return String(format: "%dh %02dm ", hours, minutes) + tail }
+        if minutes > 0 { return "\(minutes)m " + tail }
+        return "\(total)s"
+    }
+
+    mutating func consume(_ line: String) -> (fraction: Double, detail: String)? {
+        if line.hasPrefix("speed=") { speed = line.dropFirst(6).trimmingCharacters(in: .whitespaces) }
+        if line.hasPrefix("out_time_us=") { microseconds = Double(line.dropFirst(12)) }
+        guard line == "progress=continue" || line == "progress=end" else { return nil }
+        defer { speed = ""; microseconds = nil }
+        guard let us = microseconds, us.isFinite else { return nil }
+        let seconds = max(0, us / 1_000_000)
+        let fraction = duration > 0 ? min(0.98, seconds / duration) : 0
+        guard speed.hasSuffix("x"), let rate = Double(speed.dropLast()), rate.isFinite, rate > 0 else {
+            return (fraction, "")
+        }
+        guard duration > 0, let remaining = Self.eta(max(0, duration - seconds) / rate) else {
+            return (fraction, speed)
+        }
+        return (fraction, "\(speed) · ETA \(remaining)")
+    }
+}

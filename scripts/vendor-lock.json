@@ -1,0 +1,143 @@
+[
+  {
+    "name": "ffmpeg",
+    "url": "https://ghcr.io/v2/homebrew/core/ffmpeg/blobs/sha256:ea595af930edd643ed39dc46f0f7bc216268dc3b21a3982405612e7f48ac6566",
+    "sha256": "ea595af930edd643ed39dc46f0f7bc216268dc3b21a3982405612e7f48ac6566",
+    "license": "GPL-3.0-or-later",
+    "version": "9.1",
+    "source": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+    "checksum": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+  },
+  {
+    "name": "dav1d",
+    "url": "https://ghcr.io/v2/homebrew/core/dav1d/blobs/sha256:124de4128aa6941a5e4b85a0014f09f1653be1ca7a861122a27a6314ef19e902",
+    "sha256": "124de4128aa6941a5e4b85a0014f09f1653be1ca7a861122a27a6314ef19e902",
+    "license": "BSD-2-Clause",
+    "version": "1.6.0",
+    "source": "https://code.videolan.org/videolan/dav1d/-/archive/1.6.0/dav1d-1.6.0.tar.bz2",
+    "checksum": "5df52713ac44bb3465aa423ff6000974a783ff09d6b0bff4099488ea30bdc061"
+  },
+  {
+    "name": "lame",
+    "url": "https://ghcr.io/v2/homebrew/core/lame/blobs/sha256:e8734fa6582fcb12a485d7dcbdaded755d8b010d3b4b304b7ad5c3c54ad4952e",
+    "sha256": "e8734fa6582fcb12a485d7dcbdaded755d8b010d3b4b304b7ad5c3c54ad4952e",
+    "license": "LGPL-2.0-or-later",
+    "version": "4.1",
+    "source": "https://downloads.sourceforge.net/project/lame/lame/4.1/lame-4.1.tar.gz",
+    "checksum": "9e429838b6f7d222c1c8b13aba22adf51a3dbb5e85ef835a1a9dc3d17967bb11"
+  },
+  {
+    "name": "mpg123",
+    "url": "https://ghcr.io/v2/homebrew/core/mpg123/blobs/sha256:1321f639d916fffc2475b9f08eaf8b40676032677c23e284e691de6a7fc3fd17",
+    "sha256": "1321f639d916fffc2475b9f08eaf8b40676032677c23e284e691de6a7fc3fd17",
+    "license": "LGPL-2.1-only",
+    "version": "1.34.1",
+    "source": "https://www.mpg123.de/download/mpg123-1.34.1.tar.bz2",
+    "checksum": "e96ff1978a60511fa2e23c06bcd056d81f57e2a11de7d3dcbbaca71975fcb0ad"
+  },
+  {
+    "name": "libvmaf",
+    "url": "https://ghcr.io/v2/homebrew/core/libvmaf/blobs/sha256:d3cf35724639ceb6d9d92ee25a7fa4953f7ff952dc4be90aa83eb006910248b4",
+    "sha256": "d3cf35724639ceb6d9d92ee25a7fa4953f7ff952dc4be90aa83eb006910248b4",
+    "license": "BSD-2-Clause-Patent",
+    "version": "3.2.1",
+    "source": "https://github.com/Netflix/vmaf/archive/refs/tags/v3.2.1.tar.gz",
+    "checksum": "5df7386911bc15fd1ca783132528748d219768ae4fc5f8e0b61184f041648092"
+  },
+  {
+    "name": "libvpx",
+    "url": "https://ghcr.io/v2/homebrew/core/libvpx/blobs/sha256:dd7924c0a05fa5f840f17ab9f5fac72d8672d75b2a7d44dbbf811274f70d17d6",
+    "sha256": "dd7924c0a05fa5f840f17ab9f5fac72d8672d75b2a7d44dbbf811274f70d17d6",
+    "license": "BSD-3-Clause",
+    "version": "1.17.0",
+    "source": "https://github.com/webmproject/libvpx/archive/refs/tags/v1.17.0.tar.gz",
+    "checksum": "1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a"
+  },
+  {
+    "name": "openssl@4",
+    "url": "https://ghcr.io/v2/homebrew/core/openssl/4/blobs/sha256:5113ce59c9aa7434c1bc3fd30e0c6d8d37454e345d1dba5fbe2d0492a88fc8b9",
+    "sha256": "5113ce59c9aa7434c1bc3fd30e0c6d8d37454e345d1dba5fbe2d0492a88fc8b9",
+    "license": "Apache-2.0",
+    "version": "4.1.1",
+    "source": "https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz",
+    "checksum": "cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62"
+  },
+  {
+    "name": "opus",
+    "url": "https://ghcr.io/v2/homebrew/core/opus/blobs/sha256:85d6f1e885117016478e468f92033f648d9bab05210708fe195cacefe5be8266",
+    "sha256": "85d6f1e885117016478e468f92033f648d9bab05210708fe195cacefe5be8266",
+    "license": "BSD-3-Clause",
+    "version": "1.6.1",
+    "source": "https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz",
+    "checksum": "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
+  },
+  {
+    "name": "sdl2-compat",
+    "url": "https://ghcr.io/v2/homebrew/core/sdl2-compat/blobs/sha256:ee8bc75ce84d5185e1ae78202048738106c03d93536b367d72c9d2c82cac86f8",
+    "sha256": "ee8bc75ce84d5185e1ae78202048738106c03d93536b367d72c9d2c82cac86f8",
+    "license": "Zlib",
+    "version": "2.32.76",
+    "source": "https://github.com/libsdl-org/sdl2-compat/releases/download/release-2.32.76/sdl2-compat-2.32.76.tar.gz",
+    "checksum": "36494b2094f0db24abdc8881c00ac584dc2e2b610d32cb2ffcd6aeac61eea936"
+  },
+  {
+    "name": "sdl3",
+    "url": "https://ghcr.io/v2/homebrew/core/sdl3/blobs/sha256:5182bf06d7f654fb53beac1902c8e681a7d4929243d6f0d4ec71e806813896e1",
+    "sha256": "5182bf06d7f654fb53beac1902c8e681a7d4929243d6f0d4ec71e806813896e1",
+    "license": "Zlib",
+    "version": "3.4.22",
+    "source": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz",
+    "checksum": "60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427"
+  },
+  {
+    "name": "svt-av1",
+    "url": "https://ghcr.io/v2/homebrew/core/svt-av1/blobs/sha256:99c39895e407e8a344ceb3d4139b102cab2c35e1b380051b19b3896ad82975bc",
+    "sha256": "99c39895e407e8a344ceb3d4139b102cab2c35e1b380051b19b3896ad82975bc",
+    "license": "BSD-3-Clause",
+    "version": "4.3.0",
+    "source": "https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.3.0/SVT-AV1-v4.3.0.tar.bz2",
+    "checksum": "9223ce06e6172ad41357ed23b3b00f036e03794b86b0e20ea9ccb3f648b8955d"
+  },
+  {
+    "name": "x264",
+    "url": "https://ghcr.io/v2/homebrew/core/x264/blobs/sha256:a613d44ead5d3999270970f41283eadfad8001061faf063945def6b8fb5145f4",
+    "sha256": "a613d44ead5d3999270970f41283eadfad8001061faf063945def6b8fb5145f4",
+    "license": "GPL-2.0-or-later",
+    "version": "r3222",
+    "source": "https://code.videolan.org/videolan/x264.git",
+    "checksum": null,
+    "source_revision": "b35605ace3ddf7c1a5d67a2eb553f034aef41d55"
+  },
+  {
+    "name": "x265",
+    "url": "https://ghcr.io/v2/homebrew/core/x265/blobs/sha256:7268266dd001db61227e5d26196f2271398340de502672dea5867fc8b9844555",
+    "sha256": "7268266dd001db61227e5d26196f2271398340de502672dea5867fc8b9844555",
+    "license": "GPL-2.0-or-later",
+    "version": "4.4",
+    "source": "https://github.com/Multicorewareinc/x265/releases/download/4.4/x265_4.4.tar.gz",
+    "checksum": "b33b181351b004994cc02a92b4d24f389c2d666caf5edb8a96a43422e0989aee"
+  },
+  {
+    "name": "xz",
+    "url": "https://ghcr.io/v2/homebrew/core/xz/blobs/sha256:b0519a63e2489668884ccf7260a35a8357f65c72b44659ef993f424bcdd428bd",
+    "sha256": "b0519a63e2489668884ccf7260a35a8357f65c72b44659ef993f424bcdd428bd",
+    "license": "0BSD AND GPL-2.0-or-later",
+    "version": "5.8.5",
+    "source": "https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.gz",
+    "checksum": "7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789"
+  },
+  {
+    "name": "mkv",
+    "url": "https://mkvtoolnix.download/macos/releases/104.0/MKVToolNix-104.0-1-arm64.dmg",
+    "sha256": "ce35092310e8f51a0cc0a1b5ba52fe2ca8fea8af4a8c0e4cf9f07bb70ecd3bd5",
+    "license": "GPL-2.0-only",
+    "version": "104.0",
+    "source": "https://mkvtoolnix.download/sources/mkvtoolnix-104.0.tar.xz"
+  },
+  {
+    "name": "7zz",
+    "url": "https://ghcr.io/v2/homebrew/core/sevenzip/blobs/sha256:634f2c2ddeb348c0ed2780aa584ac3ee8d95b587f8abcc47ec5adec4860b733a",
+    "sha256": "634f2c2ddeb348c0ed2780aa584ac3ee8d95b587f8abcc47ec5adec4860b733a",
+    "build_only": true
+  }
+]

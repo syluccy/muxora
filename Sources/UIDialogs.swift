@@ -1,0 +1,105 @@
+import SwiftUI
+
+enum WorkspaceSheet: String, Identifiable {
+    case review = "Review queue", test = "Test clip", history = "History", profiles = "Profiles"
+    var id: String { rawValue }
+}
+
+struct WorkspaceDialog: View {
+    @ObservedObject var model: AppModel
+    let sheet: WorkspaceSheet
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var name = ""
+    private var test: Bool { sheet == .test }
+    private var queue: [Job] { model.jobs.filter { test ? $0.id == model.selected : $0.status == "Pending" } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack {
+                Text(sheet.rawValue).font(.title2.bold())
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Divider()
+            switch sheet {
+            case .profiles: profiles
+            case .history: history
+            case .review, .test: review
+            }
+        }.padding(22).frame(width: 650, height: 540)
+    }
+
+    private var review: some View {
+        let items = queue
+        let plans = items.map { test ? model.testPlan($0) : $0.plan }
+        let runnable = plans.filter { !$0.blocked && !$0.skip }.count
+        return Group {
+            if model.settings.mode == "Quick Edit" {
+                Label(model.settings.backup ? "Original files will change. Backups enabled." : "Original files will change without backups.", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+            if test { Text("Start at \(model.settings.testStart)s · Duration \(model.settings.testSeconds)s") }
+            if items.isEmpty {
+                Text("There are no pending items. Retry failed files or rescan the source.").foregroundStyle(.secondary)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(items.indices, id: \.self) { index in
+                        Panel(items[index].id.lastPathComponent, "film") { PlanView(plan: plans[index]) }
+                    }
+                }
+            }
+            HStack {
+                Text("\(runnable) ready · \(plans.count - runnable) blocked or skipped").foregroundStyle(.secondary)
+                Spacer()
+                Button(test ? "Create test clip" : "Start queue") {
+                    dismiss()
+                    Task { @MainActor in model.start(test: test) }
+                }.buttonStyle(.borderedProminent).controlSize(.large).disabled(runnable == 0 || model.running || model.scanning)
+            }
+        }
+    }
+
+    private var profiles: some View {
+        Group {
+            HStack {
+                TextField("Profile name", text: $name)
+                Button(model.profiles[name] == nil ? "Save current" : "Replace profile") {
+                    model.saveProfile(name)
+                    name = ""
+                }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            List(model.profiles.keys.sorted(), id: \.self) { key in
+                HStack {
+                    Text(key)
+                    Spacer()
+                    Button("Load") { model.loadProfile(key); dismiss() }
+                    Button("Delete", role: .destructive) { model.deleteProfile(key) }
+                }.padding(.vertical, 5)
+            }
+            Text(model.message).foregroundStyle(.secondary).lineLimit(3)
+            HStack {
+                Button("Import…", action: model.importProfile)
+                Button("Export current…", action: model.exportProfile)
+            }
+        }
+    }
+
+    private var history: some View {
+        Group {
+            if model.history.isEmpty { ContentUnavailableView("No history yet", systemImage: "clock") }
+            else {
+                List(model.history.indices, id: \.self) { i in
+                    let job = model.history[i]
+                    VStack(alignment: .leading, spacing: 6) {
+                        QueueRow(job: job)
+                        if let date = job.finished { Text(date.formatted()).font(.caption).foregroundStyle(.secondary) }
+                        Text(job.detail).textSelection(.enabled)
+                        if let url = job.output { Button(url.path) { reveal(url) }.buttonStyle(.link) }
+                    }.padding(.vertical, 5)
+                }
+                Button("Clear history", role: .destructive, action: model.clearHistory).disabled(model.running)
+            }
+        }
+    }
+}

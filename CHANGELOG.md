@@ -1,0 +1,17 @@
+# Changelog
+
+## Unreleased
+
+## 0.2.0 - 2026-12-30
+
+- Enabled live idle sleep prevention, notifications and end-of-queue sleep settings while running or paused.
+- Added a dynamic estimate of remaining processing time.
+- Added Light, Medium, High and Custom x265 CPU load controls.
+- Added Apple HEVC preferences for power efficiency, automatic operation and speed.
+
+## 0.1.0 - 2026-12-30
+
+- Introduced the native macOS workspace, media inspection, track rules and batch processing.
+- Added encode, remux and MKV quick edit workflows with per-file previews.
+- Added persistent queue and history, JSON profiles, opt-in power controls and release checks.
+- Added local Apple Silicon app and installer builds.
