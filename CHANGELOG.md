@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-31
+
+- Added per-scene VMAF scores and a recommendation for the smallest estimated encode that saves space and meets the quality target in every sampled scene.
+
 ## 0.5.0 - 2026-12-31
 
 - Added encoding comparisons for the same source segment, with an original reference, Apple HEVC and x265 variants, and sample-based size estimates.

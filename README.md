@@ -35,6 +35,8 @@ Savings compare completed files with both input and output sizes available. Nega
 
 Optional quality analysis compares decoded video against the source and adds processing time, CPU use and disk reads. VMAF, SSIM and PSNR depend on filter support and compatible streams. Missing measurements are unavailable, not a score of zero.
 
+In encoding comparisons, set a VMAF target to find the smallest estimated output that saves space and meets the target in every sampled scene. Candidates with failed measurements are excluded. Scores describe the sampled scenes only. Measuring more scenes takes longer.
+
 ## Live automation
 
 While the queue runs or is paused, changing idle sleep prevention takes effect immediately. Notification and sleep preferences, including the countdown duration, use their latest values when processing finishes. Turning off sleep cancels a pending countdown. Sleep requires at least one successful job, a complete scan and no failures or cancellations. Test clips never trigger sleep.
@@ -61,9 +63,9 @@ In **Encode** mode, select a file in the idle queue and click **Compare encoding
 
 From a Git checkout on Apple Silicon, run `scripts/release.sh`. It reads the version from `Resources/Info.plist`, runs the packaging tests, rebuilds the installer in a private workspace under `.build/`, and runs the Swift tests against the bundled helpers. It expands the package without installing it, checks the payload, metadata, signatures, arm64 deployment targets and linked libraries, and collects pinned third-party sources. Downloads are cached under `.build/vendor/` and `.build/sources/`. Run only one preparation at a time.
 
-A successful run produces four files under `dist/release/0.5.0/` for this version.
+A successful run produces four files under `dist/release/0.6.0/` for this version.
 
-- `Muxora-0.5.0-arm64.pkg`
+- `Muxora-0.6.0-arm64.pkg`
 - `Muxora-ThirdParty-Sources.tar.gz`
 - `THIRD_PARTY_NOTICES.md`
 - `SHA256SUMS.txt`
@@ -87,7 +89,7 @@ The MIT license covers original Muxora code only. Review [third-party notices](T
 Only after explicit publication approval, use a clean checkout of the existing remote tag and prepare the package again locally. An existing published GitHub release for that tag and an authenticated GitHub CLI with write access are required. For this version, run the following separate command after the checks above.
 
 ```sh
-python3 scripts/upload_release.py --approved-tag v0.5.0
+python3 scripts/upload_release.py --approved-tag v0.6.0
 ```
 
 The uploader checks the version, remote tag commit, local preparation receipt, exact filenames and checksums. It refuses existing asset names. It cannot upload a downloaded Actions artifact alone. If an upload fails, inspect the release for partial uploads before taking further action.

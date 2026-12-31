@@ -658,7 +658,9 @@ extension Engine {
                 metrics.warnings.append("Quality skipped: requires a full encode of the first video stream.")
             } else {
                 progress(0.99, "Comparing video quality")
-                try measureQuality(media, result)
+                var measurement = metrics
+                try measureQuality(media, result, metrics: &measurement)
+                metrics = measurement
             }
         }
         try checkpoint()
@@ -685,7 +687,7 @@ extension Engine {
 
 extension Engine {
     func compare(_ media: Media, settings: Settings, sceneCount: Int, secondsPerScene: Int,
-                 manualStart: Double? = nil, scratch: URL,
+                 manualStart: Double? = nil, scratch: URL, qualityTarget: Double? = nil,
                  progress: @escaping (Double, String) -> Void) throws -> [ComparisonResult] {
         try checkpoint()
         let scenes = try ComparisonScene.select(duration: media.duration, count: sceneCount,
@@ -703,14 +705,34 @@ extension Engine {
         try fm.createDirectory(at: work, withIntermediateDirectories: false)
         var finished = false
         defer { if !finished { try? fm.removeItem(at: work) } }
-        let candidates = ["Copy", "Apple HEVC", "x265"]
-        var results = [ComparisonResult]()
-        for (index, candidate) in candidates.enumerated() {
-            try checkInput()
+        var profiles = [Settings]()
+        for codec in ["Copy", "Apple HEVC", "x265"] {
             var profile = settings
             profile.mode = "Encode"
-            profile.video = candidate
+            profile.video = codec
             profile.hevc = "Re-encode"
+            profiles.append(profile)
+            guard qualityTarget != nil else { continue }
+            if codec == "Apple HEVC" {
+                let rate = media.bitRate.map { Double($0) } ?? Double(media.sizeBytes ?? 0) * 8 / media.duration
+                for fraction in [0.35, 0.55, 0.8] where rate.isFinite && rate > 0 {
+                    profile.appleSavingsPercent = nil
+                    profile.appleKbps = Int(min(100000, max(50, (rate * fraction / 1000).rounded())))
+                    if !profiles.contains(where: { $0.video == codec && $0.appleSavingsPercent == nil && $0.appleKbps == profile.appleKbps }) {
+                        profiles.append(profile)
+                    }
+                }
+            } else if codec == "x265" {
+                for crf in [18, 24, 30] where crf != settings.crf {
+                    profile.crf = crf
+                    profiles.append(profile)
+                }
+            }
+        }
+        var results = [ComparisonResult]()
+        for (index, profile) in profiles.enumerated() {
+            try checkInput()
+            let candidate = profile.video
             var result = ComparisonResult(title: candidate == "Copy" ? "Original (copy)" : candidate, settings: profile)
             do {
                 var sample = profile
@@ -723,11 +745,15 @@ extension Engine {
                       let encodedVideo = job.streams.firstIndex(where: { $0.input.id == video.id }) else {
                     throw MediaError(job.plan.warnings.joined(separator: "\n"))
                 }
+                if candidate == "Apple HEVC", let rate = job.plan.effectiveAppleKbps {
+                    result.settings.appleSavingsPercent = nil
+                    result.settings.appleKbps = rate
+                }
                 var sizes = [Double](), times = [Double]()
                 var totalDuration = 0.0, totalSize = 0.0, totalTime = 0.0
                 for (sceneIndex, scene) in scenes.enumerated() {
                     try checkInput()
-                    let fraction = Double(index * scenes.count + sceneIndex) / Double(candidates.count * scenes.count)
+                    let fraction = Double(index * scenes.count + sceneIndex) / Double(profiles.count * scenes.count)
                     progress(fraction, "\(result.title) · Scene \(sceneIndex + 1)/\(scenes.count)")
                     let clip = work.appendingPathComponent(UUID().uuidString + ".mkv")
                     defer { try? fm.removeItem(at: clip) }
@@ -744,6 +770,19 @@ extension Engine {
                     totalTime += elapsed
 
                     let isReference = candidate == "Copy"
+                    if !isReference && result.qualityError == nil {
+                        do {
+                            var measurement = RunMetrics()
+                            let output = try probe(clip)
+                            try measureQuality(media, output, interval: interval, metrics: &measurement)
+                            if let score = measurement.vmaf {
+                                result.sceneScores.append(score)
+                            } else {
+                                result.qualityError = measurement.warnings.first ?? "VMAF unavailable."
+                            }
+                        } catch is CancellationError { throw CancellationError() }
+                        catch { result.qualityError = "VMAF unavailable for this sample." }
+                    }
                     // Decode through the same input seek as the encoder. Stream-copy samples may
                     // include an earlier keyframe and cannot serve as an aligned visual reference.
                     let offsets = [0.0, length * 0.5]
@@ -778,6 +817,28 @@ extension Engine {
             results.append(result)
         }
         try checkInput()
+        if let target = qualityTarget, let original = results.first {
+            let baseline = min(original.estimatedBytes ?? 0, media.sizeBytes ?? 0)
+            var selected = [original]
+            for codec in ["Apple HEVC", "x265"] {
+                let group = results.filter { $0.settings.video == codec }
+                if let winner = ComparisonResult.best(group, target: target, baseline: baseline)
+                    ?? group.first(where: { $0.error == nil }) ?? group.first {
+                    selected.append(winner)
+                }
+            }
+            let winnerIndex = selected.indices.filter { selected[$0].recommended }.min {
+                (selected[$0].estimatedBytes ?? .max) < (selected[$1].estimatedBytes ?? .max)
+            }
+            for index in selected.indices {
+                selected[index].recommended = index == winnerIndex
+            }
+            let retained = Set(selected.flatMap { $0.frames.map(\.url) })
+            for frame in results.flatMap(\.frames) where !retained.contains(frame.url) {
+                try? fm.removeItem(at: frame.url)
+            }
+            results = selected
+        }
         finished = true
         progress(1, "Complete")
         return results
@@ -912,7 +973,7 @@ struct FrameAlignment {
 }
 
 extension Engine {
-    private func measureQuality(_ source: Media, _ output: Media) throws {
+    private func measureQuality(_ source: Media, _ output: Media, interval: Range<Double>? = nil, metrics: inout RunMetrics) throws {
         guard let original = source.tracks.first(where: { $0.kind == "Video" }),
               let encoded = output.tracks.first(where: { $0.kind == "Video" }),
               source.hdr.isEmpty, output.hdr.isEmpty,
@@ -931,9 +992,12 @@ extension Engine {
             "[distorted][r1]ssim=shortest=1[s]", "[s][r2]psnr=shortest=1[p]",
             "[p][r3]libvmaf=shortest=1[v]"
         ]
-        let args = ["-hide_banner", "-nostdin", "-nostats", "-xerror",
-                    "-protocol_whitelist", "file", "-i", output.url.path,
-                    "-protocol_whitelist", "file", "-i", source.url.path,
+        var args = ["-hide_banner", "-nostdin", "-nostats", "-xerror",
+                    "-protocol_whitelist", "file", "-i", output.url.path]
+        if let interval {
+            args += ["-ss", String(interval.lowerBound), "-t", String(interval.upperBound - interval.lowerBound)]
+        }
+        args += ["-protocol_whitelist", "file", "-i", source.url.path,
                     "-filter_complex", filters.joined(separator: ";"),
                     "-map", "[outputTime]", "-map", "[sourceTime]", "-map", "[v]",
                     "-fps_mode", "passthrough", "-enc_time_base", "filter",

@@ -19,6 +19,27 @@ private func isRedFrame(_ url: URL) -> Bool {
 }
 
 func testComparison(root: URL, hardwareAvailable: Bool) throws {
+    func candidate(_ bytes: Int64, _ scores: [Double]) -> ComparisonResult {
+        var row = ComparisonResult(title: "Candidate", settings: Settings())
+        row.estimatedBytes = bytes
+        row.sceneScores = scores
+        return row
+    }
+    var failed = candidate(10, [99, 99])
+    failed.qualityError = "Measurement failed"
+    var broken = candidate(20, [99, 99])
+    broken.error = "Encoding failed"
+    let excluded = [failed, broken, candidate(30, []), candidate(40, [89, 99]), candidate(100, [99, 99])]
+    check(ComparisonResult.best(Array(excluded.prefix(3)), target: 90, baseline: 100) == nil,
+          "reject failed and missing measurements")
+    check(ComparisonResult.best(excluded, target: 90, baseline: 100)?.recommended == false,
+          "no recommendation without savings")
+    check(ComparisonResult.best([excluded[3]], target: 90, baseline: 100)?.recommended == false,
+          "one weak scene prevents recommendation")
+    let options = excluded + [candidate(80, [99, 99]), candidate(70, [90, 95])]
+    let winner = ComparisonResult.best(options, target: 90, baseline: 100)
+    check(winner?.estimatedBytes == 70 && winner?.recommended == true,
+          "choose smallest qualifying estimate including exact target")
     let clipped = try ComparisonScene.select(duration: 8, count: 3, seconds: 30, manualStart: 6)
     check(clipped.map(\.interval) == [6..<8], "clip manual interval at end of file")
     let tiny = try ComparisonScene.select(duration: 0.25, count: 3, seconds: 30, manualStart: nil)
@@ -31,8 +52,9 @@ func testComparison(root: URL, hardwareAvailable: Bool) throws {
     try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
     var settings = Settings()
     settings.preset = "ultrafast"
+    let bundled = FileManager.default.fileExists(atPath: root.appendingPathComponent("Test.app").path)
     let results = try engine.compare(media, settings: settings, sceneCount: 2, secondsPerScene: 1,
-                                     scratch: scratch) { progress, _ in
+                                     scratch: scratch, qualityTarget: bundled ? 90 : nil) { progress, _ in
         check((0...1).contains(progress), "comparison progress range")
     }
     guard let reference = results.first(where: { $0.settings.video == "Copy" }) else {
@@ -57,6 +79,11 @@ func testComparison(root: URL, hardwareAvailable: Bool) throws {
             check(isRedFrame(frame.url) == (frame.timestamp < 4), "sample matches source timeline")
         }
         if row.settings.video != "Copy" {
+            if bundled {
+                check(row.qualityError == nil && row.sceneScores.count == 2 &&
+                      row.sceneScores.allSatisfy { $0.isFinite && $0 > 0 },
+                      "bundled VMAF measures both scenes: \(row.qualityError ?? "")")
+            }
             check((row.estimatedBytes ?? 0) > 0 && (row.estimatedSeconds ?? 0) > 0, "sample estimates")
             check(row.bytesRange?.contains(row.estimatedBytes ?? 0) == true, "size estimate within range")
             check(row.secondsRange?.contains(row.estimatedSeconds ?? 0) == true, "time estimate within range")

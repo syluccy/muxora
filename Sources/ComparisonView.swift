@@ -8,12 +8,14 @@ private final class ComparisonSession: ObservableObject {
     @Published var fraction = 0.0
     @Published var status = ""
     @Published var results: [ComparisonResult] = []
+    @Published var measuredTarget: Double?
     private var engine: Engine?
     private var scratch: URL?
 
-    func start(_ media: Media, settings: Settings, manualStart: Double?) {
+    func start(_ media: Media, settings: Settings, manualStart: Double?, qualityTarget: Double?) {
         guard !running else { return }
         close()
+        measuredTarget = qualityTarget
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("Muxora-comparison-\(UUID().uuidString)", isDirectory: true)
         do {
@@ -34,7 +36,7 @@ private final class ComparisonSession: ObservableObject {
             do {
                 let output = try await Task.detached(priority: .userInitiated) {
                     try worker.compare(media, settings: settings, sceneCount: 3, secondsPerScene: 5,
-                                       manualStart: manualStart, scratch: folder) { fraction, message in
+                                       manualStart: manualStart, scratch: folder, qualityTarget: qualityTarget) { fraction, message in
                         Task { @MainActor in
                             guard self.engine === worker, !self.stopping else { return }
                             self.fraction = fraction
@@ -87,6 +89,7 @@ struct ComparisonView: View {
     @ViewState private var startSeconds = 0.0
     @ViewState private var appleRate: Int
     @ViewState private var crf: Int
+    @ViewState private var goal = 95.0
     @ViewState private var scene = 0
     @ViewState private var frame = 0
     @ViewState private var actualPixels = false
@@ -145,10 +148,16 @@ struct ComparisonView: View {
                 if session.running {
                     Button("Cancel", action: session.cancel).disabled(session.stopping)
                 } else {
-                    Button(session.results.isEmpty ? "Compare samples" : "Compare again", action: run)
+                    Button(session.results.isEmpty ? "Compare samples" : "Compare again") { run() }
                         .buttonStyle(.borderedProminent).disabled(!valid)
                 }
             }
+            HStack {
+                Stepper("VMAF goal \(Int(goal))", value: $goal, in: 0...100, step: 1)
+                Text("Search tests additional settings on the selected samples.").foregroundStyle(.secondary)
+                Spacer()
+                Button("Find smallest qualifying encode") { run(qualityTarget: goal) }.disabled(!valid)
+            }.disabled(session.running)
             if !valid { Text("Enter 50–100000 kb/s and a start time within the source.").foregroundStyle(.orange) }
             if let rate = job.media.videoBitRate ?? job.media.bitRate, rate > 0, appleRate > rate / 1000 {
                 Text("Apple target exceeds the source \(job.media.videoBitRate == nil ? "total" : "video") bitrate (\(rate / 1000) kb/s).").font(.caption).foregroundStyle(.orange)
@@ -159,6 +168,11 @@ struct ComparisonView: View {
                 Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        if let target = session.measuredTarget {
+                            recommendation(target)
+                            Text("Estimates cover tested settings only. Other scenes may score lower or use more space.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         if !scenes.isEmpty {
                             frameControls
                         }
@@ -176,6 +190,22 @@ struct ComparisonView: View {
         .padding(20).frame(width: 880, height: 610)
         .interactiveDismissDisabled(session.running)
         .onDisappear { session.close() }
+    }
+
+    private func recommendation(_ target: Double) -> some View {
+        let label = "VMAF goal \(Int(target))"
+        if let winner = session.results.first(where: { $0.recommended && $0.settings.video != "Copy" }) {
+            return Text("\(label) · \(winner.title) · \(encodingDescription(winner.settings)) · estimated \(ReportText.bytes(winner.estimatedBytes))")
+                .font(.headline)
+        }
+        return Text("\(label) · Use video copy. No tested encode demonstrated a smaller size while meeting the goal on every sample.")
+            .font(.headline)
+    }
+
+    private func encodingDescription(_ settings: Settings) -> String {
+        if settings.video == "Copy" { return "Original video frames" }
+        if settings.video == "x265" { return "CRF \(settings.crf) · \(settings.preset)" }
+        return "\(settings.appleKbps ?? settings.videoMbps * 1000) kb/s"
     }
 
     private var frameControls: some View {
@@ -211,9 +241,16 @@ struct ComparisonView: View {
             if let error = result.error {
                 Text(error).foregroundStyle(.orange).textSelection(.enabled)
             } else {
-                Text(source ? "Original video frames" : result.settings.video == "x265" ?
-                     "CRF \(result.settings.crf) · \(result.settings.preset)" :
-                        "\(result.settings.appleKbps ?? result.settings.videoMbps * 1000) kb/s")
+                Text(encodingDescription(result.settings))
+                if let worst = result.sceneScores.min() {
+                    Text("Worst VMAF · \(ReportText.decimal(worst, "", digits: 2))").bold()
+                    ForEach(result.sceneScores.indices, id: \.self) { index in
+                        Text("Scene \(index + 1) · \(ReportText.decimal(result.sceneScores[index], "", digits: 2))")
+                    }
+                }
+                if let error = result.qualityError {
+                    Text(error).foregroundStyle(.orange).textSelection(.enabled)
+                }
                 Text("Projected size · \(ReportText.bytes(result.estimatedBytes))")
                 if let range = result.bytesRange {
                     Text("\(ReportText.bytes(range.lowerBound)) – \(ReportText.bytes(range.upperBound))").foregroundStyle(.secondary)
@@ -227,14 +264,14 @@ struct ComparisonView: View {
         }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func run() {
+    private func run(qualityTarget: Double? = nil) {
         var settings = model.settings
         settings.appleSavingsPercent = nil
         settings.appleKbps = appleRate
         settings.crf = crf
         scene = 0
         frame = 0
-        session.start(job.media, settings: settings, manualStart: manual ? startSeconds : nil)
+        session.start(job.media, settings: settings, manualStart: manual ? startSeconds : nil, qualityTarget: qualityTarget)
     }
 
     private func apply(_ option: Settings) {
@@ -245,7 +282,10 @@ struct ComparisonView: View {
             settings.appleSavingsPercent = nil
             settings.appleKbps = option.appleKbps
         }
-        if option.video == "x265" { settings.crf = option.crf }
+        if option.video == "x265" {
+            settings.crf = option.crf
+            settings.preset = option.preset
+        }
         model.settings = settings
         dismiss()
     }

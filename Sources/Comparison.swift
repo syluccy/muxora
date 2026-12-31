@@ -8,13 +8,31 @@ struct ComparisonFrame {
 
 struct ComparisonResult {
     let title: String
-    let settings: Settings
+    var settings: Settings
     var error: String?
     var estimatedBytes: Int64?
     var bytesRange: ClosedRange<Int64>?
     var estimatedSeconds: Double?
     var secondsRange: ClosedRange<Double>?
     var frames = [ComparisonFrame]()
+    var sceneScores: [Double] = []
+    var qualityError: String?
+    var recommended: Bool = false
+
+    static func best(_ candidates: [ComparisonResult], target: Double, baseline: Int64) -> ComparisonResult? {
+        let scored = candidates.filter {
+            $0.error == nil && $0.qualityError == nil && ($0.estimatedBytes ?? 0) > 0 &&
+            !$0.sceneScores.isEmpty && $0.sceneScores.allSatisfy { $0.isFinite }
+        }
+        let passing = scored.filter { ($0.sceneScores.min() ?? -.infinity) >= target }
+        if var winner = passing.min(by: { ($0.estimatedBytes ?? .max) < ($1.estimatedBytes ?? .max) }) {
+            winner.recommended = (winner.estimatedBytes ?? .max) < baseline
+            return winner
+        }
+        var fallback = scored.max { ($0.sceneScores.min() ?? 0) < ($1.sceneScores.min() ?? 0) }
+        fallback?.recommended = false
+        return fallback
+    }
 }
 
 struct ComparisonScene {
