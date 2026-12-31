@@ -187,3 +187,4 @@ for (load, threads, flags) in [("Light", 2, ["-power_efficient:2", "1"]), ("Medi
 config.threads = 5
 check(config.cpuLoad == "Custom", "custom thread count")
 print("PASS: ETA and encoder load")
+try testComparison(root: root, hardwareAvailable: CommandLine.arguments[3] == "yes")

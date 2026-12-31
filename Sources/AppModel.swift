@@ -26,6 +26,7 @@ final class AppModel: ObservableObject {
     @Published var selected: URL?
     @Published var running = false
     @Published var scanning = false
+    @Published var comparing = false
     @Published var paused = false
     @Published var message = ""
     @Published var profiles: [String: Settings] = [:]
@@ -156,7 +157,7 @@ final class AppModel: ObservableObject {
     }
 
     func pickSource() {
-        guard !running, !scanning else { return }
+        guard !running, !scanning, !comparing else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
@@ -181,7 +182,7 @@ final class AppModel: ObservableObject {
 
     private func beginScan(_ urls: [URL], replace: Bool) {
         let roots = urls.filter(\.isFileURL).map { $0.standardizedFileURL.resolvingSymlinksInPath() }
-        guard !running, !scanning, !roots.isEmpty else { return }
+        guard !running, !scanning, !comparing, !roots.isEmpty else { return }
         cancelSleep()
         if replace { clear() }
         for root in roots where !inputs.contains(root) { inputs.append(root) }
@@ -303,7 +304,7 @@ final class AppModel: ObservableObject {
     func clearHistory() { history = []; persist() }
 
     func start(test: Bool = false, reportOnly: Bool = false) {
-        guard !running, !scanning else { return }
+        guard !running, !scanning, !comparing else { return }
         cancelSleep()
         preview()
         let indices = jobs.indices.filter { test ? jobs[$0].id == selected : jobs[$0].status == "Pending" }

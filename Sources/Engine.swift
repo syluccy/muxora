@@ -536,11 +536,15 @@ extension Engine {
         }.joined(separator: ":") + ":\(date.timeIntervalSince1970)"
     }
 
-    private func arguments(_ job: MediaPlan, _ s: Settings, _ input: URL, _ output: URL, _ test: Bool) -> [String] {
+    private func arguments(_ job: MediaPlan, _ s: Settings, _ input: URL, _ output: URL, _ test: Bool,
+                           interval: Range<Double>? = nil) -> [String] {
         var args = ["-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-n", "-progress", "pipe:1", "-nostats"]
-        if test { args += ["-ss", String(s.testStart)] }
+        if test { args += ["-ss", String(interval?.lowerBound ?? Double(s.testStart))] }
         args += ["-protocol_whitelist", "file", "-i", input.path]
-        if test { args += ["-t", String(s.testSeconds), "-avoid_negative_ts", "disabled"] }
+        if test {
+            let length = interval.map { $0.upperBound - $0.lowerBound } ?? Double(s.testSeconds)
+            args += ["-t", String(length), "-avoid_negative_ts", "disabled"]
+        }
         for item in job.streams { args += ["-map", "0:\(item.input.id)"] }
         args += ["-map_metadata", s.metadata ? "0" : "-1", "-map_chapters", s.chapters ? "0" : "-1"]
         for (index, item) in job.streams.enumerated() {
@@ -676,6 +680,128 @@ extension Engine {
         metrics.output = result
         progress(1, "Complete")
         return output
+    }
+}
+
+extension Engine {
+    func compare(_ media: Media, settings: Settings, sceneCount: Int, secondsPerScene: Int,
+                 manualStart: Double? = nil, scratch: URL,
+                 progress: @escaping (Double, String) -> Void) throws -> [ComparisonResult] {
+        try checkpoint()
+        let scenes = try ComparisonScene.select(duration: media.duration, count: sceneCount,
+                                                seconds: secondsPerScene, manualStart: manualStart)
+        guard let video = media.tracks.first(where: { $0.kind == "Video" }) else {
+            throw MediaError("No video stream.")
+        }
+        func checkInput() throws {
+            try checkpoint()
+            guard try fingerprint(media.url) == media.fingerprint else { throw MediaError("Source changed. Scan again.") }
+        }
+        try checkInput()
+        try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let work = scratch.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: work, withIntermediateDirectories: false)
+        var finished = false
+        defer { if !finished { try? fm.removeItem(at: work) } }
+        let candidates = ["Copy", "Apple HEVC", "x265"]
+        var results = [ComparisonResult]()
+        for (index, candidate) in candidates.enumerated() {
+            try checkInput()
+            var profile = settings
+            profile.mode = "Encode"
+            profile.video = candidate
+            profile.hevc = "Re-encode"
+            var result = ComparisonResult(title: candidate == "Copy" ? "Original (copy)" : candidate, settings: profile)
+            do {
+                var sample = profile
+                sample.layout = "Single folder"
+                sample.naming = "Automatic"
+                sample.testStart = 0
+                sample.testSeconds = secondsPerScene
+                let job = prepare(media, sample, media.url, work, true)
+                guard !job.plan.blocked, !job.plan.skip,
+                      let encodedVideo = job.streams.firstIndex(where: { $0.input.id == video.id }) else {
+                    throw MediaError(job.plan.warnings.joined(separator: "\n"))
+                }
+                var sizes = [Double](), times = [Double]()
+                var totalDuration = 0.0, totalSize = 0.0, totalTime = 0.0
+                for (sceneIndex, scene) in scenes.enumerated() {
+                    try checkInput()
+                    let fraction = Double(index * scenes.count + sceneIndex) / Double(candidates.count * scenes.count)
+                    progress(fraction, "\(result.title) · Scene \(sceneIndex + 1)/\(scenes.count)")
+                    let clip = work.appendingPathComponent(UUID().uuidString + ".mkv")
+                    defer { try? fm.removeItem(at: clip) }
+                    let interval = scene.interval
+                    let length = interval.upperBound - interval.lowerBound
+                    let start = activeClock()
+                    try invoke("ffmpeg", arguments(job, sample, media.url, clip, true, interval: interval)) { _ in }
+                    let elapsed = activeClock() - start
+                    let size = try comparisonSize(clip, duration: length, fullDuration: media.duration)
+                    sizes.append(size)
+                    times.append(elapsed * media.duration / length)
+                    totalDuration += length
+                    totalSize += size * length
+                    totalTime += elapsed
+
+                    let isReference = candidate == "Copy"
+                    // Decode through the same input seek as the encoder. Stream-copy samples may
+                    // include an earlier keyframe and cannot serve as an aligned visual reference.
+                    let offsets = [0.0, length * 0.5]
+                    for offset in offsets {
+                        let png = work.appendingPathComponent(UUID().uuidString + ".png")
+                        let input = isReference ? media.url : clip
+                        var args = ["-nostdin", "-v", "error", "-n"]
+                        if isReference { args += ["-ss", String(interval.lowerBound)] }
+                        args += ["-protocol_whitelist", "file", "-i", input.path, "-map",
+                                 "0:\(isReference ? video.id : encodedVideo)", "-vf",
+                                 "setpts=PTS-STARTPTS,select=gte(t\\,\(offset))", "-frames:v", "1",
+                                 "-threads", "1", "-c:v", "png", "-f", "image2", png.path]
+                        try invoke("ffmpeg", args)
+                        if fm.fileExists(atPath: png.path) {
+                            result.frames.append(ComparisonFrame(sceneIndex: sceneIndex,
+                                timestamp: interval.lowerBound + offset, url: png))
+                        } else if offset == 0 { throw MediaError("No video frame in the sampled interval.") }
+                    }
+                }
+                guard let mean = Int64(exactly: (totalSize / totalDuration).rounded()),
+                      let lo = sizes.min().flatMap({ Int64(exactly: $0.rounded()) }),
+                      let hi = sizes.max().flatMap({ Int64(exactly: $0.rounded()) }),
+                      let fastest = times.min(), let slowest = times.max() else {
+                    throw MediaError("Sample estimates are outside the supported range.")
+                }
+                result.estimatedBytes = mean
+                result.bytesRange = lo...hi
+                result.estimatedSeconds = totalTime * media.duration / totalDuration
+                result.secondsRange = fastest...slowest
+            } catch is CancellationError { throw CancellationError() }
+            catch { result.error = error.localizedDescription }
+            results.append(result)
+        }
+        try checkInput()
+        finished = true
+        progress(1, "Complete")
+        return results
+    }
+
+    private func comparisonSize(_ clip: URL, duration: Double, fullDuration: Double) throws -> Double {
+        let attributes = try fm.attributesOfItem(atPath: clip.path)
+        guard let size = attributes[.size] as? NSNumber else { throw MediaError("Sample size unavailable.") }
+        // Attachments are stored once per file. Exclude keyframe preroll from copied video.
+        let info = try invoke("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-show_entries",
+            "stream=codec_type,extradata_size", "-of", "json", clip.path])
+        let object = try JSONSerialization.jsonObject(with: info) as? [String: Any]
+        let streams = object?["streams"] as? [[String: Any]] ?? []
+        let fixed = streams.filter { $0["codec_type"] as? String == "attachment" }
+            .reduce(0.0) { $0 + (($1["extradata_size"] as? NSNumber)?.doubleValue ?? 0) }
+        var preroll = 0.0
+        try invoke("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-select_streams", "v",
+            "-show_packets", "-show_entries", "packet=pts_time,size", "-of", "csv=p=0", clip.path]) { line in
+            let fields = line.split(separator: ",")
+            if fields.count >= 2, let pts = Double(fields[0]), pts < 0, let bytes = Double(fields[1]) {
+                preroll += bytes
+            }
+        }
+        return fixed + max(0, size.doubleValue - fixed - preroll) * fullDuration / duration
     }
 }
 

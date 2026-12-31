@@ -53,13 +53,17 @@ For Apple HEVC, select **Suggest bitrate…** and enter a target size reduction 
 
 The estimated time remaining updates during processing as the measured speed changes. For example, `ETA 1d 03h 20m 15s` means 1 day, 3 hours, 20 minutes and 15 seconds remaining.
 
+## Compare encoding options
+
+In **Encode** mode, select a file in the idle queue and click **Compare encoding options…**. Sample scenes across the file or enter a start time for a specific scene. The original and encoded previews use the same source positions. Compare image detail against the original, then review the estimated full-file size and processing time. Estimates depend on how closely the sampled scenes represent the rest of the file.
+
 ## Prepare a release
 
 From a Git checkout on Apple Silicon, run `scripts/release.sh`. It reads the version from `Resources/Info.plist`, runs the packaging tests, rebuilds the installer in a private workspace under `.build/`, and runs the Swift tests against the bundled helpers. It expands the package without installing it, checks the payload, metadata, signatures, arm64 deployment targets and linked libraries, and collects pinned third-party sources. Downloads are cached under `.build/vendor/` and `.build/sources/`. Run only one preparation at a time.
 
-A successful run produces four files under `dist/release/0.4.0/` for this version.
+A successful run produces four files under `dist/release/0.5.0/` for this version.
 
-- `Muxora-0.4.0-arm64.pkg`
+- `Muxora-0.5.0-arm64.pkg`
 - `Muxora-ThirdParty-Sources.tar.gz`
 - `THIRD_PARTY_NOTICES.md`
 - `SHA256SUMS.txt`
@@ -83,7 +87,7 @@ The MIT license covers original Muxora code only. Review [third-party notices](T
 Only after explicit publication approval, use a clean checkout of the existing remote tag and prepare the package again locally. An existing published GitHub release for that tag and an authenticated GitHub CLI with write access are required. For this version, run the following separate command after the checks above.
 
 ```sh
-python3 scripts/upload_release.py --approved-tag v0.4.0
+python3 scripts/upload_release.py --approved-tag v0.5.0
 ```
 
 The uploader checks the version, remote tag commit, local preparation receipt, exact filenames and checksums. It refuses existing asset names. It cannot upload a downloaded Actions artifact alone. If an upload fails, inspect the release for partial uploads before taking further action.

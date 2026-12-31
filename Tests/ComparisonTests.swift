@@ -1,0 +1,80 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+
+private func isRedFrame(_ url: URL) -> Bool {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+          let data = context.data else {
+        check(false, "read comparison frame at \(url.path)")
+        return false
+    }
+    context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    let rgb = data.assumingMemoryBound(to: UInt8.self)
+    check(max(rgb[0], rgb[2]) > 160 && min(rgb[0], rgb[2]) < 80, "expected red or blue fixture frame")
+    return rgb[0] > rgb[2]
+}
+
+func testComparison(root: URL, hardwareAvailable: Bool) throws {
+    let clipped = try ComparisonScene.select(duration: 8, count: 3, seconds: 30, manualStart: 6)
+    check(clipped.map(\.interval) == [6..<8], "clip manual interval at end of file")
+    let tiny = try ComparisonScene.select(duration: 0.25, count: 3, seconds: 30, manualStart: nil)
+    check(tiny.map(\.interval) == [0..<0.25], "short source produces one bounded scene")
+    let engine = Engine()
+    let input = root.appendingPathComponent("comparison.mkv")
+    let media = try engine.probe(input)
+    let original = try Data(contentsOf: input)
+    let scratch = root.appendingPathComponent("comparison-scratch")
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+    var settings = Settings()
+    settings.preset = "ultrafast"
+    let results = try engine.compare(media, settings: settings, sceneCount: 2, secondsPerScene: 1,
+                                     scratch: scratch) { progress, _ in
+        check((0...1).contains(progress), "comparison progress range")
+    }
+    guard let reference = results.first(where: { $0.settings.video == "Copy" }) else {
+        check(false, "original reference present")
+        return
+    }
+    check(reference.error == nil && Set(reference.frames.map(\.sceneIndex)).count == 2, "two original scenes")
+    check(Set(reference.frames.map { isRedFrame($0.url) }).count == 2, "sample both source scenes")
+    check(results.contains { $0.settings.video == "x265" }, "x265 comparison present")
+    check(results.contains { $0.settings.video == "Apple HEVC" }, "Apple HEVC comparison present")
+    for row in results {
+        if row.settings.video == "Apple HEVC", !hardwareAvailable, let error = row.error {
+            check(!error.isEmpty && row.estimatedBytes == nil, "unavailable hardware has explicit failure")
+            print("SKIP: hardware encode unavailable: \(error)")
+            continue
+        }
+        check(row.error == nil, "\(row.title): \(row.error ?? "")")
+        check(row.frames.map(\.timestamp) == reference.frames.map(\.timestamp), "synchronized frame positions")
+        for frame in row.frames {
+            check(frame.url.standardizedFileURL.path.hasPrefix(scratch.standardizedFileURL.path + "/"),
+                  "comparison artifacts stay inside scratch")
+            check(isRedFrame(frame.url) == (frame.timestamp < 4), "sample matches source timeline")
+        }
+        if row.settings.video != "Copy" {
+            check((row.estimatedBytes ?? 0) > 0 && (row.estimatedSeconds ?? 0) > 0, "sample estimates")
+            check(row.bytesRange?.contains(row.estimatedBytes ?? 0) == true, "size estimate within range")
+            check(row.secondsRange?.contains(row.estimatedSeconds ?? 0) == true, "time estimate within range")
+        }
+    }
+    let shortScratch = root.appendingPathComponent("short-scratch")
+    try FileManager.default.createDirectory(at: shortScratch, withIntermediateDirectories: false)
+    let short = try engine.compare(media, settings: settings, sceneCount: 1, secondsPerScene: 30,
+                                   manualStart: 6, scratch: shortScratch) { _, _ in }
+    check(short.contains { $0.settings.video == "x265" && $0.error == nil && !$0.frames.isEmpty },
+          "manual sample longer than remaining media")
+    let stopped = Engine()
+    stopped.cancel()
+    do {
+        _ = try stopped.compare(media, settings: settings, sceneCount: 1, secondsPerScene: 1,
+                                scratch: root.appendingPathComponent("cancel-scratch")) { _, _ in }
+        check(false, "cancelled comparison completed")
+    } catch is CancellationError {}
+    check(try Data(contentsOf: input) == original, "comparison preserves source")
+    print("PASS: encoding comparison")
+}

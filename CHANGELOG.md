@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-31
+
+- Added encoding comparisons for the same source segment, with an original reference, Apple HEVC and x265 variants, and sample-based size estimates.
+
 ## 0.4.0 - 2026-12-31
 
 - Added per-file Apple HEVC bitrate recommendations based on a target output size, with a preview and explicit application.
