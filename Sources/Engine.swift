@@ -153,6 +153,7 @@ final class Engine {
                 return name.hasPrefix("_STATISTICS_") || ["BPS", "NUMBER_OF_BYTES", "NUMBER_OF_FRAMES", "DURATION"]
                     .contains { name == $0 || name.hasPrefix($0 + "-") }
             }.sorted()
+            track.bitRate = positiveInt(stream["bit_rate"]) ?? positiveInt(tags["BPS"] ?? tags["BPS-eng"])
             media.tracks.append(track)
             if kind == "Video" {
                 if media.tracks.first(where: { $0.kind == "Video" })?.id == index {
@@ -174,6 +175,25 @@ final class Engine {
                     if key.contains("mastering display") || key.contains("hdr") { hdr.insert("HDR") }
                 }
             }
+        }
+        if media.duration > 0, media.tracks.contains(where: { $0.bitRate == nil }),
+           let size = media.sizeBytes, size <= 512 * 1024 * 1024 {
+            var totals = [Int: Double]()
+            let completed = try? invoke("ffprobe", ["-v", "error", "-protocol_whitelist", "file", "-show_packets",
+                "-show_entries", "packet=stream_index,size", "-of", "csv=p=0", url.path]) { line in
+                let fields = line.split(separator: ",")
+                if fields.count >= 2, let index = Int(fields[0]), let bytes = Double(fields[1]) {
+                    totals[index, default: 0] += bytes
+                }
+            }
+            if completed != nil {
+                for i in media.tracks.indices where media.tracks[i].bitRate == nil {
+                    if let bytes = totals[media.tracks[i].id] {
+                        media.tracks[i].bitRate = Int(exactly: ceil(bytes * 8 / media.duration))
+                    }
+                }
+            }
+            media.videoBitRate = media.tracks.first { $0.kind == "Video" }?.bitRate
         }
         media.hdr = hdr.sorted().joined(separator: ", ")
         guard try fingerprint(url) == identity else { throw MediaError("Source changed while probing.") }
@@ -212,6 +232,37 @@ private struct StreamPlan {
     var priority = 0
     var languageRank = Int.max
     var duplicate = false
+}
+
+private func recommendation(_ media: Media, _ streams: [StreamPlan], _ percent: Int) -> AppleRecommendation {
+    func unavailable(_ reason: String) -> AppleRecommendation {
+        AppleRecommendation(savingsPercent: percent, explanation: reason)
+    }
+    let videos = streams.filter { $0.codec == "hevc_videotoolbox" }
+    guard videos.count == 1, let bytes = media.sizeBytes, bytes > 0, media.duration > 0 else {
+        return unavailable("Target sizing requires a measured file size, duration and one encoded video stream.")
+    }
+    var retained = 0.0
+    for stream in streams where stream.codec != "hevc_videotoolbox" {
+        if stream.codec == "copy", let rate = stream.input.bitRate {
+            retained += Double(rate)
+        } else if stream.input.kind == "Audio", stream.codec != "flac", stream.bitrate > 0 {
+            retained += Double(stream.bitrate) * 1000
+        } else {
+            return unavailable("Cannot estimate output size for stream #\(stream.input.id) (\(stream.codec)).")
+        }
+    }
+    let budget = Double(bytes) * (1 - Double(percent) / 100)
+    let available = budget * 8 / media.duration * 0.98 - retained
+    guard let rate = Int(exactly: floor(available / 1000)), rate >= 50 else {
+        return unavailable("Retained streams and container allowance leave insufficient video bitrate.")
+    }
+    let sourceRate = videos[0].input.bitRate ?? media.videoBitRate
+    let target = min(rate, 100000, max(50, (sourceRate ?? Int.max) / 1000))
+    let copy = (sourceRate ?? Int.max) < 1_000_000
+    let estimate = (Double(target) * 1000 + retained) * media.duration / 8 / 0.98
+    return AppleRecommendation(savingsPercent: percent, videoKbps: target, estimatedBytes: Int64(exactly: estimate.rounded()),
+        explanation: "\(percent)% smaller target · video \(target) kb/s · retained streams \(Int(retained / 1000)) kb/s · 2% container allowance." + (copy ? " Low source bitrate. Consider copying video." : ""), suggestCopy: copy)
 }
 
 private struct MediaPlan {
@@ -387,7 +438,15 @@ extension Engine {
         }
         if !media.hdr.isEmpty && encoder != "remux" { job.plan.warnings.append("\(media.hdr) metadata may be lost during video encoding.") }
         if encoder == "hevc" {
-            let target = (s.appleKbps ?? s.videoMbps * 1000) * 1000
+            if let percent = s.appleSavingsPercent {
+                let rec = recommendation(media, job.streams, percent)
+                job.plan.appleRecommendation = rec
+                job.plan.details.append(rec.explanation)
+                if rec.videoKbps == nil { job.block(rec.explanation) }
+            }
+            let kbps = job.plan.appleRecommendation?.videoKbps ?? s.appleKbps ?? s.videoMbps * 1000
+            if !job.plan.blocked { job.plan.effectiveAppleKbps = kbps }
+            let target = kbps * 1000
             let count = job.streams.filter { $0.codec == "hevc_videotoolbox" }.count
             if let rate = media.bitRate, Double(target) * Double(count) > Double(rate) {
                 job.plan.warnings.append("Apple HEVC target (\(target / 1000 * count) kb/s) exceeds the total source bitrate (\(rate / 1000) kb/s). Output may be larger. Try a test clip.")
@@ -489,7 +548,9 @@ extension Engine {
             args += ["-c:\(index)", item.codec]
             if item.codec != "copy" {
                 if track.kind == "Video" {
-                    args += videoOptions(item.codec, index: index, settings: s)
+                    var effective = s
+                    effective.appleKbps = job.plan.effectiveAppleKbps ?? s.appleKbps
+                    args += videoOptions(item.codec, index: index, settings: effective)
                     if s.resolution != "Original" { args += ["-filter:\(index)", "scale=-2:\(s.resolution.dropLast())"] }
                     if s.fps != "Original" { args += ["-r:\(index)", s.fps] }
                 } else if track.kind == "Audio" {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-31
+
+- Added per-file Apple HEVC bitrate recommendations based on a target output size, with a preview and explicit application.
+
 ## 0.3.1 - 2026-12-30
 
 - Bundled the project license and third-party notices with the app.

@@ -58,7 +58,7 @@ struct ContentView: View {
                             case .rules:
                                 RuleEditor(settings: $model.settings, media: selected?.media).disabled(busy)
                             case .codecs:
-                                CodecEditor(settings: $model.settings).disabled(busy)
+                                CodecEditor(settings: $model.settings, job: selected, destination: model.destination).disabled(busy)
                             case .files:
                                 FileEditor(model: model).disabled(busy)
                             case .power:

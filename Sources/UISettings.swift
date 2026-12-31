@@ -43,6 +43,10 @@ let audioCodecs = ["Opus", "AAC", "AC3", "E-AC3", "FLAC"]
 struct CodecEditor: View {
     @Binding var settings: Settings
 
+    let job: Job?
+    let destination: URL?
+    @ViewState private var suggesting = false
+
     private func loadPicker(_ label: String, _ selection: Binding<String>) -> some View {
         LabeledContent(label) {
             Picker(label, selection: selection) {
@@ -76,10 +80,21 @@ struct CodecEditor: View {
                         loadPicker("Hardware preference", $settings.hardwarePreference)
                         Text("Light favors energy efficiency, Medium is automatic and High favors speed. Results depend on the hardware. These preferences do not limit CPU usage.")
                             .font(.callout).foregroundStyle(.secondary)
-                        number("Target bitrate (kb/s)", Binding(
-                            get: { settings.appleKbps ?? settings.videoMbps * 1000 },
-                            set: { settings.appleKbps = $0 }
-                        ), 50...100000)
+                        HStack {
+                            number("Target bitrate (kb/s)", Binding(
+                                get: { settings.appleKbps ?? settings.videoMbps * 1000 },
+                                set: { settings.appleKbps = $0 }
+                            ), 50...100000).disabled(settings.appleSavingsPercent != nil)
+                            Button("Suggest bitrate…") { suggesting = true }.disabled(job == nil)
+                        }
+                        if let percent = settings.appleSavingsPercent {
+                            LabeledContent("Per-file target: \(percent)% smaller") {
+                                Button("Use manual bitrate") { settings.appleSavingsPercent = nil }
+                            }
+                        }
+                        if job == nil {
+                            Text("Add a video to preview a bitrate suggestion.").font(.callout).foregroundStyle(.secondary)
+                        }
                     }
                     choice("Resolution", $settings.resolution, ["Original", "720p", "1080p", "2160p"])
                     choice("Frame rate", $settings.fps, ["Original", "23.976", "24", "25", "29.97", "30", "50", "59.94", "60", "120"])
@@ -103,6 +118,72 @@ struct CodecEditor: View {
                 number("Duration (seconds)", $settings.testSeconds, 1...3600)
             }
         }.disabled(settings.mode != "Encode")
+        .sheet(isPresented: $suggesting) {
+            if let job {
+                BitrateSuggestionView(settings: $settings, job: job, destination: destination,
+                                      percent: settings.appleSavingsPercent ?? 25)
+            }
+        }
+    }
+}
+
+private struct BitrateSuggestionView: View {
+    @Binding var settings: Settings
+    let job: Job
+    let destination: URL?
+    @ViewState var percent: Int
+    @ViewState private var preview: Plan?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Suggest bitrate").font(.title2.bold())
+            Text(job.media.url.lastPathComponent).lineLimit(2)
+            if let size = job.media.sizeBytes {
+                LabeledContent("Source size", value: ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+            }
+            if let rate = job.media.videoBitRate {
+                LabeledContent("Source video bitrate", value: "\(rate / 1000) kb/s")
+            }
+            LabeledContent("Manual target", value: "\(settings.appleKbps ?? settings.videoMbps * 1000) kb/s")
+            number("Target size reduction (%)", $percent, 1...90)
+            Divider()
+            if let preview, let result = preview.appleRecommendation, result.savingsPercent == percent {
+                Text(result.explanation)
+                if result.videoKbps == nil && job.media.tracks.contains(where: { $0.bitRate == nil }) {
+                    Text("For a restored queue, choose Files → Rescan source to refresh stream measurements.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if let rate = result.videoKbps { LabeledContent("Suggested video bitrate", value: "\(rate) kb/s") }
+                if let size = result.estimatedBytes {
+                    LabeledContent("Estimated output size", value: ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                }
+            } else if let preview, preview.appleRecommendation == nil {
+                Text("This file has no Apple HEVC encode target under the current settings.")
+            } else {
+                ProgressView("Calculating…")
+            }
+            Text("Apply calculates a separate target for each file encoded with Apple HEVC. Files without a usable target are blocked.")
+                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Apply to batch") {
+                    settings.appleSavingsPercent = percent
+                    dismiss()
+                }.keyboardShortcut(.defaultAction)
+                    .disabled(preview?.appleRecommendation?.videoKbps == nil || preview?.appleRecommendation?.savingsPercent != percent)
+            }
+        }.padding(24).frame(width: 490)
+        .task(id: percent) {
+            preview = nil
+            var proposed = settings
+            proposed.appleSavingsPercent = percent
+            let result = await Task.detached { [job, destination, proposed] in
+                Engine().plan(job.media, settings: proposed, source: job.root, destination: destination, test: false)
+            }.value
+            if !Task.isCancelled { preview = result }
+        }
     }
 }
 

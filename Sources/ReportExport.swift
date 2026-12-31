@@ -85,7 +85,10 @@ extension EncodingReport {
         let video: String
         switch settings.video {
         case "x265": video = "x265 · CRF \(settings.crf) · \(settings.preset) · \(settings.threads) threads"
-        case "Apple HEVC": video = "Apple HEVC · \(settings.appleKbps ?? settings.videoMbps * 1000) kb/s · \(settings.hardwarePreference)"
+        case "Apple HEVC":
+            let target = settings.appleSavingsPercent.map { "Per-file target: \($0)% smaller" }
+                ?? "\(settings.appleKbps ?? settings.videoMbps * 1000) kb/s"
+            video = "Apple HEVC · \(target) · \(settings.hardwarePreference)"
         default: video = "Copy video"
         }
         return "\(video) · Audio: \(settings.audio) · Existing HEVC: \(settings.hevc)"
@@ -105,7 +108,8 @@ extension ReportItem {
     }
 
     var performance: String {
-        "\(encoder)   ·   Average \(ReportText.decimal(metrics.averageFPS, " fps"))   ·   Peak \(ReportText.decimal(metrics.peakFPS, " fps"))"
+        let target = job.plan.effectiveAppleKbps.map { " · Target \($0) kb/s" } ?? ""
+        return "\(encoder)\(target)   ·   Average \(ReportText.decimal(metrics.averageFPS, " fps"))   ·   Peak \(ReportText.decimal(metrics.peakFPS, " fps"))"
     }
 
     var comparison: [(String, String, String)] {
@@ -163,7 +167,7 @@ enum ReportExport {
     private static func csv(_ report: EncodingReport) -> String {
         var headers = ["Source", "Output", "Status", "Encoder", "Input bytes", "Output bytes", "Saved bytes",
                        "Saved %", "Elapsed s", "Active s", "Paused s", "Speed x", "Average fps", "Peak fps",
-                       "VMAF", "SSIM", "PSNR dB", "Warnings", "Detail", "Started", "Finished", "Settings"]
+                       "VMAF", "SSIM", "PSNR dB", "Warnings", "Detail", "Started", "Finished", "Settings", "Apple HEVC target kb/s"]
         headers += report.items.first?.comparison.dropFirst().flatMap { ["Before \($0.0)", "After \($0.0)"] } ?? []
         var lines = [headers.map(\.csvCell).joined(separator: ",")]
         func number<T: CustomStringConvertible>(_ value: T?) -> String { value?.description ?? "" }
@@ -175,7 +179,7 @@ enum ReportExport {
             cells += [number(item.elapsed), number(item.active), number(item.paused), number(item.speed)]
             cells += [number(m.averageFPS), number(m.peakFPS), number(m.vmaf), number(m.ssim), m.psnrInfinite == true ? "Inf" : number(m.psnr)]
             cells += [item.reportWarnings.joined(separator: " | ").csvCell, job.detail.csvCell,
-                      report.started.ISO8601Format(), report.finished.ISO8601Format(), report.configuration.csvCell]
+                      report.started.ISO8601Format(), report.finished.ISO8601Format(), report.configuration.csvCell, number(job.plan.effectiveAppleKbps)]
             cells += item.comparison.dropFirst().flatMap { [$0.1.csvCell, $0.2.csvCell] }
             lines.append(cells.joined(separator: ","))
         }

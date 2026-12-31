@@ -28,6 +28,19 @@ do {
     settings.video = "Apple HEVC"
     check(plan().warnings.contains { $0.contains("exceeds") }, "target above source bitrate")
     check(plan().details.contains { $0.contains("Estimated Apple HEVC") }, "video size estimate")
+    var budgetMedia = media
+    budgetMedia.sizeBytes = 10_000_000
+    budgetMedia.duration = 100
+    budgetMedia.tracks = [Track(id: 0, kind: "Video", codec: "h264", bitRate: 800_000),
+                          Track(id: 1, kind: "Audio", codec: "aac", bitRate: 100_000)]
+    settings.appleSavingsPercent = 20
+    settings.rules = [Rule(action: "Add stereo")]
+    let sized = engine.plan(budgetMedia, settings: settings, source: root, destination: nil, test: true)
+    check(sized.effectiveAppleKbps == 399 && sized.appleRecommendation?.suggestCopy == true, "copied and duplicate audio budget")
+    budgetMedia.tracks[1].bitRate = nil
+    check(engine.plan(budgetMedia, settings: settings, source: root, destination: nil, test: false).blocked, "unknown copied audio")
+    settings.appleSavingsPercent = nil
+    settings.rules = []
     settings.appleKbps = 650
     check(videoOptions("hevc_videotoolbox", index: 0, settings: settings) == ["-b:0", "650k"], "low bitrate")
     settings = Settings()
