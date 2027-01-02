@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.7.0 - 2027-01-02
+
+- Added a full-screen A/B viewer for comparing each encoder against the original.
+- Expanded the encoding recommendation with the worst sampled VMAF score, estimated size, source reduction, and time.
+
+## 0.6.0 - 2026-12-31
+
+- Added per-scene VMAF scores and a recommendation for the smallest estimated encode that saves space and meets the quality target in every sampled scene.
+
+## 0.5.0 - 2026-12-31
+
+- Added encoding comparisons for the same source segment, with an original reference, Apple HEVC and x265 variants, and sample-based size estimates.
+
+## 0.4.0 - 2026-12-31
+
+- Added per-file Apple HEVC bitrate recommendations based on a target output size, with a preview and explicit application.
+
 ## 0.3.1 - 2026-12-30
 
 - Bundled the project license and third-party notices with the app.

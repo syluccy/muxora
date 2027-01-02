@@ -21,8 +21,9 @@ struct ContentView: View {
     @ViewState private var sheet: WorkspaceSheet?
     @ViewState private var dropping = false
     @ViewState private var confirmStop = false
+    @ViewState private var comparison: Job?
 
-    private var busy: Bool { model.running || model.scanning }
+    private var busy: Bool { model.running || model.scanning || model.comparing }
     private var selected: Job? { model.jobs.first { $0.id == model.selected } ?? model.jobs.first }
 
     var body: some View {
@@ -58,7 +59,7 @@ struct ContentView: View {
                             case .rules:
                                 RuleEditor(settings: $model.settings, media: selected?.media).disabled(busy)
                             case .codecs:
-                                CodecEditor(settings: $model.settings).disabled(busy)
+                                CodecEditor(settings: $model.settings, job: selected, destination: model.destination).disabled(busy)
                             case .files:
                                 FileEditor(model: model).disabled(busy)
                             case .power:
@@ -89,6 +90,9 @@ struct ContentView: View {
         }
         .sheet(item: $sheet) { dialog in
             WorkspaceDialog(model: model, sheet: dialog) { sheet = .reports }
+        }
+        .sheet(item: $comparison, onDismiss: { model.comparing = false }) { job in
+            ComparisonView(model: model, job: job)
         }
         .alert("Cancel the queue?", isPresented: $confirmStop) {
             Button("Continue", role: .cancel) {}
@@ -164,6 +168,12 @@ struct ContentView: View {
                     ForEach(["Encode", "Remux", "Quick Edit"], id: \.self) { Text($0) }
                 }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 375).disabled(busy)
                 Spacer()
+                Button("Compare encoding options…") {
+                    guard let job = model.jobs.first(where: { $0.id == model.selected }) else { return }
+                    model.cancelSleep()
+                    model.comparing = true
+                    comparison = job
+                }.disabled(busy || model.settings.mode != "Encode" || model.selected == nil)
                 Button { sheet = .profiles } label: { Label("Profiles", systemImage: "square.stack.3d.up") }
                     .disabled(busy)
             }

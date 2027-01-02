@@ -66,6 +66,7 @@ struct Settings: Codable, Equatable {
     var testStart = 0
     var reportsEnabled: Bool?
     var qualityEnabled: Bool?
+    var appleSavingsPercent: Int?
     var appleKbps: Int?
     var autoExportFormat: String?
 }
@@ -98,6 +99,7 @@ struct Track: Codable, Equatable, Identifiable {
     var isDefault = false
     var forced = false
     var dispositions: [String] = []
+    var bitRate: Int?
     var stats: [String] = []
 }
 
@@ -119,7 +121,17 @@ struct Media: Codable, Identifiable {
     var pixelFormat: String?
 }
 
+struct AppleRecommendation: Codable {
+    var savingsPercent: Int
+    var videoKbps: Int?
+    var estimatedBytes: Int64?
+    var explanation: String
+    var suggestCopy = false
+}
+
 struct Plan: Codable {
+    var appleRecommendation: AppleRecommendation?
+    var effectiveAppleKbps: Int?
     var summary = ""
     var details: [String] = []
     var warnings: [String] = []
@@ -166,6 +178,7 @@ extension Settings {
         try require(["Original", "720p", "1080p", "2160p"].contains(resolution))
         try require(fps == "Original" || (1...240).contains(Double(fps) ?? 0))
         try require(Settings.loadLevels.contains(hardwarePreference))
+        if let appleSavingsPercent { try require((1...90).contains(appleSavingsPercent)) }
         if let appleKbps { try require((50...100000).contains(appleKbps)) }
         if let autoExportFormat { try require(["HTML", "CSV", "JSON", "PDF"].contains(autoExportFormat)) }
         try require((0...51).contains(crf) && (1...256).contains(threads) && (1...500).contains(videoMbps))

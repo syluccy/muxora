@@ -49,15 +49,25 @@ Open **Encoding > Video** and adjust the settings before starting the queue.
 - **Apple HEVC hardware preference** — Light favors power efficiency, Medium selects automatic behavior and High favors speed. These hints depend on hardware support.
 - **Copy** — Video passes through without a video encoder. Neither load setting applies.
 
+For Apple HEVC, select **Suggest bitrate…** and enter a target size reduction to preview the recommended video bitrate for the selected file. Muxora estimates a video budget for each file using its duration and the space needed for other tracks and container overhead. Select **Apply to batch** to calculate each file’s target separately. Choose **Use manual bitrate** to restore the manual target. The final size and visual quality can vary. Use a sample encode to judge quality before starting the batch.
+
 The estimated time remaining updates during processing as the measured speed changes. For example, `ETA 1d 03h 20m 15s` means 1 day, 3 hours, 20 minutes and 15 seconds remaining.
+
+## Compare encoding options
+
+In **Encode** mode, select a file in the idle queue and click **Compare encoding options…**. Sample scenes across the file or enter a start time for a specific scene. The original and encoded previews use the same source positions. Choose **Open full-screen A/B** on an encoder to compare it with the original in the selected scene. Use the 1:1 view to inspect detail at one image pixel per physical display pixel. Playback uses video-only previews, including high-quality proxies for compatibility. If playback is unavailable, compare the matching still frames.
+
+In the full-screen viewer, press **A** or **1** for the original, **B** or **2** for the encode, **Space** to play or pause, **P** to toggle 1:1 pixels, and **Esc** to close.
+
+Set **Quality goal (VMAF)** and choose **Find smallest qualifying encode** to test additional settings. The recommendation considers encodes that meet the goal on every sampled scene and are estimated to be smaller than both the source file and the projected video-copy output. The summary shows the worst sampled score, estimated size, reduction against the source, and processing time. Estimates depend on how well the sampled scenes represent the rest of the file.
 
 ## Prepare a release
 
 From a Git checkout on Apple Silicon, run `scripts/release.sh`. It reads the version from `Resources/Info.plist`, runs the packaging tests, rebuilds the installer in a private workspace under `.build/`, and runs the Swift tests against the bundled helpers. It expands the package without installing it, checks the payload, metadata, signatures, arm64 deployment targets and linked libraries, and collects pinned third-party sources. Downloads are cached under `.build/vendor/` and `.build/sources/`. Run only one preparation at a time.
 
-A successful run produces four files under `dist/release/0.3.1/` for this version.
+A successful run produces four files under `dist/release/0.7.0/` for this version.
 
-- `Muxora-0.3.1-arm64.pkg`
+- `Muxora-0.7.0-arm64.pkg`
 - `Muxora-ThirdParty-Sources.tar.gz`
 - `THIRD_PARTY_NOTICES.md`
 - `SHA256SUMS.txt`
@@ -81,7 +91,7 @@ The MIT license covers original Muxora code only. Review [third-party notices](T
 Only after explicit publication approval, use a clean checkout of the existing remote tag and prepare the package again locally. An existing published GitHub release for that tag and an authenticated GitHub CLI with write access are required. For this version, run the following separate command after the checks above.
 
 ```sh
-python3 scripts/upload_release.py --approved-tag v0.3.1
+python3 scripts/upload_release.py --approved-tag v0.7.0
 ```
 
 The uploader checks the version, remote tag commit, local preparation receipt, exact filenames and checksums. It refuses existing asset names. It cannot upload a downloaded Actions artifact alone. If an upload fails, inspect the release for partial uploads before taking further action.

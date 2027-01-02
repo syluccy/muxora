@@ -6,7 +6,7 @@ final class MuxoraDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
-        guard !model.running, !model.scanning else {
+        guard !model.running, !model.scanning, !model.comparing else {
             let alert = NSAlert()
             alert.messageText = "Muxora is busy"
             alert.informativeText = "Cancel or finish the current task before quitting."
@@ -35,7 +35,7 @@ struct MuxoraApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Add Media…", action: model.pickSource)
                     .keyboardShortcut("o")
-                    .disabled(model.running || model.scanning)
+                    .disabled(model.running || model.scanning || model.comparing)
             }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…", action: model.checkUpdates)
