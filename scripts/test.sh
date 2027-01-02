@@ -37,7 +37,7 @@ elif "$helpers/mkvpropedit" --version >/dev/null 2>&1; then
 fi
 "$helpers/ffmpeg" -v error -nostdin -f lavfi -i 'color=red:s=320x240:r=12:d=4' \
   -f lavfi -i 'color=blue:s=320x240:r=12:d=4' -filter_complex '[0:v][1:v]concat=n=2:v=1:a=0' \
-  -c:v libx264 -g 12 "$work/comparison.mkv"
+  -c:v libx264 -g 120 -sc_threshold 0 "$work/comparison.mkv"
 hardware=no
 if "$helpers/ffmpeg" -v error -nostdin -i "$work/comparison.mkv" -frames:v 1 \
     -c:v hevc_videotoolbox -allow_sw 0 -f null -; then

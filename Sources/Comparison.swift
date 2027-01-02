@@ -18,20 +18,31 @@ struct ComparisonResult {
     var sceneScores: [Double] = []
     var qualityError: String?
     var recommended: Bool = false
+    var previewClips: [Int: URL] = [:]
+    var previewProxyScenes: Set<Int> = []
+    var searchHasIncompleteScores = false
+    var hiddenCandidateFailures: [String] = []
 
     static func best(_ candidates: [ComparisonResult], target: Double, baseline: Int64) -> ComparisonResult? {
-        let scored = candidates.filter {
-            $0.error == nil && $0.qualityError == nil && ($0.estimatedBytes ?? 0) > 0 &&
-            !$0.sceneScores.isEmpty && $0.sceneScores.allSatisfy { $0.isFinite }
+        guard let index = bestIndex(in: candidates, among: Array(candidates.indices), target: target) else {
+            return nil
         }
-        let passing = scored.filter { ($0.sceneScores.min() ?? -.infinity) >= target }
-        if var winner = passing.min(by: { ($0.estimatedBytes ?? .max) < ($1.estimatedBytes ?? .max) }) {
-            winner.recommended = (winner.estimatedBytes ?? .max) < baseline
-            return winner
+        var winner = candidates[index]
+        winner.recommended = winner.sceneScores.allSatisfy { $0 >= target } &&
+            (winner.estimatedBytes ?? .max) < baseline
+        return winner
+    }
+
+    static func bestIndex(in candidates: [ComparisonResult], among indices: [Int], target: Double) -> Int? {
+        let scored = indices.filter { index in
+            let candidate = candidates[index]
+            return candidate.error == nil && candidate.qualityError == nil &&
+                (candidate.estimatedBytes ?? 0) > 0 && !candidate.sceneScores.isEmpty &&
+                candidate.sceneScores.allSatisfy { $0.isFinite }
         }
-        var fallback = scored.max { ($0.sceneScores.min() ?? 0) < ($1.sceneScores.min() ?? 0) }
-        fallback?.recommended = false
-        return fallback
+        let passing = scored.filter { (candidates[$0].sceneScores.min() ?? -.infinity) >= target }
+        return passing.min { (candidates[$0].estimatedBytes ?? .max) < (candidates[$1].estimatedBytes ?? .max) }
+            ?? scored.max { (candidates[$0].sceneScores.min() ?? 0) < (candidates[$1].sceneScores.min() ?? 0) }
     }
 }
 

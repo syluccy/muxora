@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.0 - 2027-01-02
+
+- Added a full-screen A/B viewer for comparing each encoder against the original.
+- Expanded the encoding recommendation with the worst sampled VMAF score, estimated size, source reduction, and time.
+
 ## 0.6.0 - 2026-12-31
 
 - Added per-scene VMAF scores and a recommendation for the smallest estimated encode that saves space and meets the quality target in every sampled scene.

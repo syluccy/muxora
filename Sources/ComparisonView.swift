@@ -153,7 +153,7 @@ struct ComparisonView: View {
                 }
             }
             HStack {
-                Stepper("VMAF goal \(Int(goal))", value: $goal, in: 0...100, step: 1)
+                Stepper("Quality goal (VMAF): \(Int(goal))", value: $goal, in: 0...100, step: 1)
                 Text("Search tests additional settings on the selected samples.").foregroundStyle(.secondary)
                 Spacer()
                 Button("Find smallest qualifying encode") { run(qualityTarget: goal) }.disabled(!valid)
@@ -193,13 +193,67 @@ struct ComparisonView: View {
     }
 
     private func recommendation(_ target: Double) -> some View {
-        let label = "VMAF goal \(Int(target))"
-        if let winner = session.results.first(where: { $0.recommended && $0.settings.video != "Copy" }) {
-            return Text("\(label) · \(winner.title) · \(encodingDescription(winner.settings)) · estimated \(ReportText.bytes(winner.estimatedBytes))")
-                .font(.headline)
+        let candidates = session.results.filter { $0.settings.video != "Copy" }
+        let incomplete = original?.searchHasIncompleteScores ?? true
+        let winner = candidates.first(where: \.recommended)
+        let scoresMetGoal = candidates.contains {
+            $0.error == nil && $0.qualityError == nil && ($0.estimatedBytes ?? 0) > 0 &&
+            $0.sceneScores.allSatisfy(\.isFinite) && ($0.sceneScores.min() ?? -.infinity) >= target
         }
-        return Text("\(label) · Use video copy. No tested encode demonstrated a smaller size while meeting the goal on every sample.")
-            .font(.headline)
+
+        return GroupBox("Quality goal (VMAF): \(Int(target)) on every sample") {
+            VStack(alignment: .leading, spacing: 5) {
+                if let winner, let worst = winner.sceneScores.min(), let size = winner.estimatedBytes {
+                    Text("Recommended: \(winner.title) · \(encodingDescription(winner.settings))")
+                        .font(.headline)
+                    Text("Worst sampled VMAF: \(ReportText.decimal(worst, "", digits: 2))")
+                    Text("Estimated size: \(ReportText.bytes(size)) · \(sourceReduction(from: size))")
+                    Text("Estimated processing time: \(winner.estimatedSeconds.map(ReportText.time) ?? "—")")
+                    if incomplete {
+                        Text("Some tested options had incomplete VMAF scores and were excluded.")
+                            .foregroundStyle(.secondary)
+                    }
+                } else if incomplete {
+                    Text("Search inconclusive").font(.headline)
+                    Text("Some options have incomplete VMAF scores. No verified encode meets the goal and saves space.")
+                } else if scoresMetGoal, (original?.estimatedBytes ?? 0) <= 0 || (job.media.sizeBytes ?? 0) <= 0 {
+                    Text("Size savings unavailable").font(.headline)
+                    Text("An encode met the goal. The source or video-copy size is unavailable.")
+                } else {
+                    Text("Use video copy").font(.headline)
+                    if scoresMetGoal {
+                        Text("Qualifying encodes did not improve on both source and projected copy size.")
+                    } else {
+                        Text("No tested encode met the goal on every sample.")
+                    }
+                    if let original {
+                        if let size = original.estimatedBytes {
+                            Text("Estimated copy size: \(ReportText.bytes(size))")
+                        }
+                        if let time = original.estimatedSeconds {
+                            Text("Estimated copy time: \(ReportText.time(time))")
+                        }
+                    }
+                }
+                if let failures = original?.hiddenCandidateFailures, !failures.isEmpty {
+                    DisclosureGroup("Other tested settings with errors") {
+                        ForEach(failures.indices, id: \.self) { index in
+                            Text(failures[index])
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func sourceReduction(from estimatedSize: Int64) -> String {
+        guard let sourceSize = job.media.sizeBytes, sourceSize > 0 else { return "Source reduction unavailable" }
+        let reduction = (1 - Double(estimatedSize) / Double(sourceSize)) * 100
+        return ReportText.decimal(reduction, "% smaller than source", digits: 1)
     }
 
     private func encodingDescription(_ settings: Settings) -> String {
@@ -258,6 +312,18 @@ struct ComparisonView: View {
                 Text("Projected time · \(result.estimatedSeconds.map(ReportText.time) ?? "—")")
                 if let range = result.secondsRange {
                     Text("\(ReportText.time(range.lowerBound)) – \(ReportText.time(range.upperBound))").foregroundStyle(.secondary)
+                }
+                if !source, let original {
+                    let hasVideo = original.previewClips[scene] != nil && result.previewClips[scene] != nil
+                    let hasStills = original.frames.contains { referenceFrame in
+                        referenceFrame.sceneIndex == scene && result.frames.contains {
+                            $0.sceneIndex == scene && $0.timestamp == referenceFrame.timestamp
+                        }
+                    }
+                    Button("Open full-screen A/B") {
+                        ABComparisonViewer.open(original: original, candidate: result, sceneIndex: scene)
+                    }
+                    .disabled(!hasVideo && !hasStills)
                 }
                 Button("Use \(source ? "video copy" : result.title) for queue") { apply(result.settings) }
             }

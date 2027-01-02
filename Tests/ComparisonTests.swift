@@ -4,12 +4,19 @@ import ImageIO
 
 private func isRedFrame(_ url: URL) -> Bool {
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-          let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        check(false, "read comparison frame at \(url.path)")
+        return false
+    }
+    return isRedFrame(image)
+}
+
+private func isRedFrame(_ image: CGImage) -> Bool {
+    guard let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                                   space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
           let data = context.data else {
-        check(false, "read comparison frame at \(url.path)")
+        check(false, "create frame inspection context")
         return false
     }
     context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -63,11 +70,18 @@ func testComparison(root: URL, hardwareAvailable: Bool) throws {
     }
     check(reference.error == nil && Set(reference.frames.map(\.sceneIndex)).count == 2, "two original scenes")
     check(Set(reference.frames.map { isRedFrame($0.url) }).count == 2, "sample both source scenes")
+    check(reference.previewProxyScenes == [0, 1], "original previews are marked as proxies")
     check(results.contains { $0.settings.video == "x265" }, "x265 comparison present")
     check(results.contains { $0.settings.video == "Apple HEVC" }, "Apple HEVC comparison present")
+    let helpers = bundled ? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers") :
+        URL(fileURLWithPath: "/opt/homebrew/bin", isDirectory: true)
     for row in results {
         if row.settings.video == "Apple HEVC", !hardwareAvailable, let error = row.error {
             check(!error.isEmpty && row.estimatedBytes == nil, "unavailable hardware has explicit failure")
+            if bundled {
+                check(reference.searchHasIncompleteScores && !reference.hiddenCandidateFailures.isEmpty,
+                      "failed hardware profiles are visible in search diagnostics")
+            }
             print("SKIP: hardware encode unavailable: \(error)")
             continue
         }
@@ -77,6 +91,25 @@ func testComparison(root: URL, hardwareAvailable: Bool) throws {
             check(frame.url.standardizedFileURL.path.hasPrefix(scratch.standardizedFileURL.path + "/"),
                   "comparison artifacts stay inside scratch")
             check(isRedFrame(frame.url) == (frame.timestamp < 4), "sample matches source timeline")
+        }
+        check(Set(row.previewClips.keys) == [0, 1], "playback available for both scenes of \(row.title)")
+        for (scene, clip) in row.previewClips {
+            check(clip.pathExtension == "mp4" && clip.path.hasPrefix(scratch.path + "/"),
+                  "playback MP4 stays inside scratch")
+            let preview = try engine.probe(clip)
+            check(preview.tracks.count == 1 && preview.tracks.first?.kind == "Video" &&
+                  ["h264", "hevc"].contains(preview.tracks.first?.codec ?? ""),
+                  "silent preview contains compatible video")
+            check(abs(preview.duration - 1) < 0.1, "preview duration matches sample duration")
+            let image = root.appendingPathComponent(UUID().uuidString + ".png")
+            defer { try? FileManager.default.removeItem(at: image) }
+            let decode = Process()
+            decode.executableURL = helpers.appendingPathComponent("ffmpeg")
+            decode.arguments = ["-v", "error", "-nostdin", "-i", clip.path, "-frames:v", "1", image.path]
+            try decode.run()
+            decode.waitUntilExit()
+            check(decode.terminationStatus == 0 && isRedFrame(image) == (scene == 0),
+                  "playback starts with the selected scene")
         }
         if row.settings.video != "Copy" {
             if bundled {
@@ -88,6 +121,11 @@ func testComparison(root: URL, hardwareAvailable: Bool) throws {
             check(row.bytesRange?.contains(row.estimatedBytes ?? 0) == true, "size estimate within range")
             check(row.secondsRange?.contains(row.estimatedSeconds ?? 0) == true, "time estimate within range")
         }
+    }
+    if let artifacts = FileManager.default.enumerator(at: scratch, includingPropertiesForKeys: nil) {
+        let files = artifacts.compactMap { $0 as? URL }.filter { !$0.pathExtension.isEmpty }
+        let retained = Set(results.flatMap { $0.frames.map(\.url) + Array($0.previewClips.values) })
+        check(Set(files.map(\.path)) == Set(retained.map(\.path)), "no temporary or rejected artifacts retained")
     }
     let shortScratch = root.appendingPathComponent("short-scratch")
     try FileManager.default.createDirectory(at: shortScratch, withIntermediateDirectories: false)

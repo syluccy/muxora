@@ -729,7 +729,13 @@ extension Engine {
                 }
             }
         }
+        let intermediate = work.appendingPathComponent("samples", isDirectory: true)
+        try fm.createDirectory(at: intermediate, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: intermediate) }
         var results = [ComparisonResult]()
+        var playbackSources: [Int: [(scene: Int, url: URL, stream: Int)]] = [
+            0: scenes.indices.map { ($0, media.url, video.id) }
+        ]
         for (index, profile) in profiles.enumerated() {
             try checkInput()
             let candidate = profile.video
@@ -755,8 +761,9 @@ extension Engine {
                     try checkInput()
                     let fraction = Double(index * scenes.count + sceneIndex) / Double(profiles.count * scenes.count)
                     progress(fraction, "\(result.title) · Scene \(sceneIndex + 1)/\(scenes.count)")
-                    let clip = work.appendingPathComponent(UUID().uuidString + ".mkv")
-                    defer { try? fm.removeItem(at: clip) }
+                    let clip = intermediate.appendingPathComponent("\(index)-\(sceneIndex).mkv")
+                    let isReference = candidate == "Copy"
+                    defer { if isReference { try? fm.removeItem(at: clip) } }
                     let interval = scene.interval
                     let length = interval.upperBound - interval.lowerBound
                     let start = activeClock()
@@ -769,7 +776,6 @@ extension Engine {
                     totalSize += size * length
                     totalTime += elapsed
 
-                    let isReference = candidate == "Copy"
                     if !isReference && result.qualityError == nil {
                         do {
                             var measurement = RunMetrics()
@@ -801,6 +807,9 @@ extension Engine {
                                 timestamp: interval.lowerBound + offset, url: png))
                         } else if offset == 0 { throw MediaError("No video frame in the sampled interval.") }
                     }
+                    if !isReference {
+                        playbackSources[index, default: []].append((sceneIndex, clip, encodedVideo))
+                    }
                 }
                 guard let mean = Int64(exactly: (totalSize / totalDuration).rounded()),
                       let lo = sizes.min().flatMap({ Int64(exactly: $0.rounded()) }),
@@ -817,31 +826,109 @@ extension Engine {
             results.append(result)
         }
         try checkInput()
+        var retained = Array(results.indices)
         if let target = qualityTarget, let original = results.first {
             let baseline = min(original.estimatedBytes ?? 0, media.sizeBytes ?? 0)
-            var selected = [original]
+            retained = [0]
             for codec in ["Apple HEVC", "x265"] {
-                let group = results.filter { $0.settings.video == codec }
-                if let winner = ComparisonResult.best(group, target: target, baseline: baseline)
-                    ?? group.first(where: { $0.error == nil }) ?? group.first {
-                    selected.append(winner)
+                let group = results.indices.filter { results[$0].settings.video == codec }
+                if let index = ComparisonResult.bestIndex(in: results, among: group, target: target)
+                    ?? group.first(where: { results[$0].error == nil }) ?? group.first {
+                    retained.append(index)
                 }
             }
-            let winnerIndex = selected.indices.filter { selected[$0].recommended }.min {
-                (selected[$0].estimatedBytes ?? .max) < (selected[$1].estimatedBytes ?? .max)
+            let winnerIndex = retained.dropFirst().filter { index in
+                let row = results[index]
+                return row.error == nil && row.qualityError == nil && row.sceneScores.count == scenes.count &&
+                    row.sceneScores.allSatisfy { $0.isFinite && $0 >= target } && (row.estimatedBytes ?? .max) < baseline
+            }.min { (results[$0].estimatedBytes ?? .max) < (results[$1].estimatedBytes ?? .max) }
+            if let winnerIndex { results[winnerIndex].recommended = true }
+            results[0].searchHasIncompleteScores = results.dropFirst().contains {
+                $0.error != nil || $0.qualityError != nil || $0.sceneScores.count != scenes.count ||
+                    !$0.sceneScores.allSatisfy { $0.isFinite }
             }
-            for index in selected.indices {
-                selected[index].recommended = index == winnerIndex
+            for index in results.indices where !retained.contains(index) {
+                let row = results[index]
+                if let issue = row.error ?? row.qualityError {
+                    let detail = row.settings.video == "x265" ? "CRF \(row.settings.crf)" :
+                        row.settings.appleKbps.map { "\($0) kb/s" } ?? "profile bitrate"
+                    let message = issue.split(whereSeparator: \.isNewline).first.map(String.init) ?? issue
+                    results[0].hiddenCandidateFailures.append("\(row.title) (\(detail)): \(message)")
+                }
+                for frame in row.frames { try? fm.removeItem(at: frame.url) }
+                for source in playbackSources[index] ?? [] where source.url.deletingLastPathComponent() == intermediate {
+                    try? fm.removeItem(at: source.url)
+                }
             }
-            let retained = Set(selected.flatMap { $0.frames.map(\.url) })
-            for frame in results.flatMap(\.frames) where !retained.contains(frame.url) {
-                try? fm.removeItem(at: frame.url)
-            }
-            results = selected
         }
+        let previewCount = retained.reduce(0) { $0 + (playbackSources[$1]?.count ?? 0) }
+        var previewsDone = 0
+        for index in retained {
+            let isReference = results[index].settings.video == "Copy"
+            for source in playbackSources[index] ?? [] {
+                try checkInput()
+                let endOfEncoding = 1 - 1 / Double(profiles.count * scenes.count)
+                let fraction = endOfEncoding + (1 - endOfEncoding) * Double(previewsDone) / Double(previewCount)
+                progress(fraction, "Preparing playback · \(results[index].title) · Scene \(source.scene + 1)/\(scenes.count)")
+                previewsDone += 1
+                let preview = work.appendingPathComponent(UUID().uuidString + ".mp4")
+                do {
+                    let isProxy = try comparisonPreview(source.url, stream: source.stream, output: preview,
+                        reference: isReference ? media : nil, interval: scenes[source.scene].interval)
+                    results[index].previewClips[source.scene] = preview
+                    if isProxy { results[index].previewProxyScenes.insert(source.scene) }
+                } catch is CancellationError { throw CancellationError() }
+                catch { try? fm.removeItem(at: preview) }
+            }
+        }
+        try checkInput()
         finished = true
         progress(1, "Complete")
-        return results
+        return retained.map { results[$0] }
+    }
+
+    private func comparisonPreview(_ source: URL, stream: Int, output: URL, reference: Media?,
+                                   interval: Range<Double>) throws -> Bool {
+        let length = interval.upperBound - interval.lowerBound
+        var args = ["-nostdin", "-v", "error", "-xerror", "-abort_on", "empty_output", "-n"]
+        if reference != nil { args += ["-ss", String(interval.lowerBound)] }
+        args += ["-protocol_whitelist", "file", "-i", source.path, "-map", "0:\(stream)",
+                 "-map_metadata", "-1", "-map_chapters", "-1"]
+        let container = ["-movflags", "+faststart", "-f", "mp4", output.path]
+        var tenBit = false
+        if let reference {
+            tenBit = (reference.bitDepth ?? 0) > 8 || !reference.hdr.isEmpty
+        } else {
+            let data = try invoke("ffprobe", ["-v", "error", "-protocol_whitelist", "file",
+                "-select_streams", String(stream), "-show_entries", "stream=codec_name,profile,pix_fmt,color_transfer",
+                "-of", "json", source.path])
+            let document = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let track = (document?["streams"] as? [[String: Any]])?.first
+            let format = track?["pix_fmt"] as? String
+            let transfer = track?["color_transfer"] as? String ?? ""
+            tenBit = (pixelDepth(format) ?? 0) > 8 || ["smpte2084", "arib-std-b67"].contains(transfer)
+            if track?["codec_name"] as? String == "hevc",
+               ["Main", "Main 10"].contains(track?["profile"] as? String ?? ""),
+               ["yuv420p", "yuv420p10le"].contains(format ?? "") {
+                do {
+                    try invoke("ffmpeg", args + ["-c:v", "copy", "-tag:v", "hvc1"] + container)
+                    return false
+                } catch is CancellationError { throw CancellationError() }
+                catch { try? fm.removeItem(at: output) }
+            }
+        }
+        // Accurate seeking requires decoding the source. Encode a high-quality 4:2:0 proxy with
+        // original cadence and dimensions (pad odd dimensions for codec alignment).
+        args += ["-t", String(length), "-vf", "setpts=PTS-STARTPTS,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                 "-fps_mode", "passthrough", "-crf", "12", "-threads", "4"]
+        if tenBit {
+            args += ["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
+                     "-x265-params", "pools=4:log-level=error", "-tag:v", "hvc1"]
+        } else {
+            args += ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
+        }
+        try invoke("ffmpeg", args + container)
+        return true
     }
 
     private func comparisonSize(_ clip: URL, duration: Double, fullDuration: Double) throws -> Double {
